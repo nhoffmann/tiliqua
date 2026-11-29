@@ -72,7 +72,7 @@ def build_sim(modeline, features):
     """Run ``juno sim`` up to (not including) the simulator run. Returns the binary path."""
     import tiliqua.build.sim as tsim
     sys.path.insert(0, JUNO)    # top.py imports its sibling modules directly
-    from top.juno.top import JunoSoc, archiver_callback
+    from top.juno.top import JunoSoc, archiver_callback, juno_sim_ports, SIM_HARNESS
     from tiliqua.build.cli import top_level_cli
 
     real_check_call = subprocess.check_call
@@ -80,13 +80,14 @@ def build_sim(modeline, features):
 
     def check_call(cmd, *args, **kwargs):
         if cmd and cmd[0] == "verilator":
-            fw_bin = next(c for c in cmd if "FIRMWARE_BIN_PATH" in c)
-            path = re.search(r'FIRMWARE_BIN_PATH=\\"(.*)\\"', fw_bin).group(1)
-            sim_bin = os.path.join(os.path.dirname(path), "firmware_sim.bin")
-            print(f"sim_ui: building firmware ({features}) -> {sim_bin}")
-            real_check_call(["cargo", "objcopy", "--release", "--features", features,
-                             "--", "-Obinary", sim_bin], cwd=FW)
-            cmd = [c.replace(path, sim_bin) for c in cmd]
+            if features:    # None: the normal firmware.bin built by `juno sim`
+                fw_bin = next(c for c in cmd if "FIRMWARE_BIN_PATH" in c)
+                path = re.search(r'FIRMWARE_BIN_PATH=\\"(.*)\\"', fw_bin).group(1)
+                sim_bin = os.path.join(os.path.dirname(path), "firmware_sim.bin")
+                print(f"sim_ui: building firmware ({features}) -> {sim_bin}")
+                real_check_call(["cargo", "objcopy", "--release", "--features", features,
+                                 "--", "-Obinary", sim_bin], cwd=FW)
+                cmd = [c.replace(path, sim_bin) for c in cmd]
             cmd = cmd[:1] + ["-Wno-fatal", "-CFLAGS", "-std=c++17"] + cmd[1:]
             return real_check_call(cmd, *args, **kwargs)
         if cmd and cmd[0].endswith("Vtiliqua_soc"):
@@ -97,7 +98,8 @@ def build_sim(modeline, features):
     tsim.subprocess.check_call = check_call
     sys.argv = ["src/top/juno/top.py", "sim", "--hw", "r5", "--modeline", modeline]
     try:
-        top_level_cli(JunoSoc, path=JUNO, archiver_callback=archiver_callback)
+        top_level_cli(JunoSoc, path=JUNO, archiver_callback=archiver_callback,
+                      sim_ports=juno_sim_ports, sim_harness=SIM_HARNESS)
     except SystemExit as e:
         if e.code not in (0, None):
             raise

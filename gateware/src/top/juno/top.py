@@ -728,6 +728,13 @@ class JunoSoc(TiliquaSoc):
         self.add_rust_constant(
             f"pub const N_VOICES: usize = {JunoSynth.N_VOICES};\n")
 
+        # Simulation only (`juno sim`, harness sim_juno.cpp): TRS MIDI serial line
+        # driven by the harness, and a tap of the synth's 4-channel output stream
+        # (the exact samples handed to the codec, before DAC calibration).
+        self.sim_midi_rx    = Signal(init=1)
+        self.sim_audio_stb  = Signal()
+        self.sim_audio      = Signal(64)    # 4 x ASQ, channel 0 in the low bits
+
         # now we can freeze the memory map
         self.finalize_csr_bridge()
 
@@ -777,6 +784,26 @@ class JunoSoc(TiliquaSoc):
             # a CV output now); drain both RT streams.
             m.d.comb += [midi_decode_trs.o_rt.ready.eq(1), midi_decode_usb.o_rt.ready.eq(1)]
 
+        else:
+            # Simulation: same TRS MIDI path, serial line driven by the harness.
+            class _Pin:
+                def __init__(self, i):
+                    self.i = i
+            class _Pins:
+                def __init__(self, rx):
+                    self.rx = _Pin(rx)
+            m.submodules.serialrx = serialrx = midi.SerialRx(
+                    system_clk_hz=60e6, pins=_Pins(self.sim_midi_rx))
+            m.submodules.midi_decode_trs = midi_decode_trs = midi.MidiDecodeSerial(
+                forward_rt=True)
+            wiring.connect(m, serialrx.o, midi_decode_trs.i)
+            wiring.connect(m, midi_decode_trs.o, self.synth_periph.i_midi)
+            m.d.comb += midi_decode_trs.o_rt.ready.eq(1)
+            m.d.comb += [
+                self.sim_audio_stb.eq(synth.o.valid & synth.o.ready),
+                self.sim_audio.eq(synth.o.payload.as_value()),
+            ]
+
         # synth audio + jack detection
         wiring.connect(m, pmod0.o_cal, synth.i)
         m.d.comb += synth.jack.eq(pmod0.jack)
@@ -824,8 +851,23 @@ def with_fw_features(features):
     soc.subprocess.check_call = check_call
 
 
+def juno_sim_ports(fragment):
+    """Upstream SoC simulation ports + the juno taps (MIDI in, audio out)."""
+    ports = sim.soc_simulation_ports(fragment)
+    ports.update({
+        "midi_rx":   (fragment.sim_midi_rx,   None),
+        "audio_stb": (fragment.sim_audio_stb, None),
+        "audio_o":   (fragment.sim_audio,     None),
+    })
+    return ports
+
+
+SIM_HARNESS = "src/top/juno/sim_juno.cpp"
+
+
 if __name__ == "__main__":
     this_path = os.path.dirname(os.path.realpath(__file__))
     if os.environ.get("JUNO_FW_FEATURES"):
         with_fw_features(os.environ["JUNO_FW_FEATURES"])
-    top_level_cli(JunoSoc, path=this_path, archiver_callback=archiver_callback)
+    top_level_cli(JunoSoc, path=this_path, archiver_callback=archiver_callback,
+                  sim_ports=juno_sim_ports, sim_harness=SIM_HARNESS)

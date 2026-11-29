@@ -34,7 +34,7 @@ from top.juno.juno_cv import (JunoCvRouter, JunoCvOut, pitch_from_cv, cutoff_fro
                               cv_out_model, OUT_PITCH, OUT_LFO)
 from tiliqua.midi.types import Status
 from tiliqua.test import stream
-from top.juno.sim_render import FS, Note, Params, pw_knob_to_point
+from top.juno.sim_render import FS, Note, Params, prepare, pw_knob_to_point
 from top.juno.sim_render import render as render_amaranth
 from top.juno import vl_render
 
@@ -668,6 +668,50 @@ class JunoVoiceTests(unittest.TestCase):
         # scaling: pitch 1 V/oct (C5 = +4000 counts within 1), LFO full = +-5 V
         self.assertLessEqual(abs(cv_out_model(OUT_PITCH, 0, 0, 0, 72) - 4000), 1)
         self.assertLess(abs(cv_out_model(OUT_LFO, 32767, 0, 0, 0) - 20000), 60)
+
+    def test_synth_top_level_audio(self):
+        """Whole JunoSynth (as on hardware: MIDI tracker -> JunoCore -> output stage
+        -> 4-channel merge): a MIDI note-on reaches out2 / out3. Regression: the
+        output-stage VCA read JunoCore's payload after the handshake and got 0, so
+        the hardware was silent while every JunoCore render sounded fine."""
+        import os
+        import sys
+        import top.juno
+        sys.path.append(os.path.dirname(top.juno.__file__))   # top.py's bare imports
+        from top.juno.top import JunoSynth
+
+        _, settings, _ = prepare([Note(0, 60, 0.0, 1.0)], 0.01,
+                                 Params(sustain=1.0, cutoff=0.6))
+        dut = JunoSynth()
+        out = []
+
+        async def testbench(ctx):
+            for name, raw in settings.items():
+                if name in ("cutoff_cv", "pitch_bend", "voice_detune"):
+                    continue
+                port = getattr(dut, name)
+                ctx.set(port.as_value() if hasattr(port, "as_value") else port, raw)
+            ctx.set(dut.drive, 6636)            # fw out.rs: default level, drive off
+            for v in range(JunoSynth.N_VOICES):
+                ctx.set(dut.voice_cutoff_base[v].as_value(), int(0.6 * 32768))
+            ctx.set(dut.i.valid, 1)
+            ctx.set(dut.o.ready, 1)
+            await ctx.tick().repeat(10)
+            await stream.put(ctx, dut.i_midi, {
+                'status': {'kind': Status.Kind.NOTE_ON, 'nibble': {'channel': 0}},
+                'midi_payload': {'note_on': {'note': 60, 'velocity': 0x64}}})
+            while len(out) < 300:
+                await ctx.tick()
+                if ctx.get(dut.o.valid):
+                    out.append([ctx.get(dut.o.payload[k].as_value()) for k in (2, 3)])
+
+        sim = Simulator(dut)
+        sim.add_clock(1 / 60e6)
+        sim.add_testbench(testbench)
+        sim.run()
+        a = np.array(out[100:])
+        self.assertGreater(np.abs(a).max(), 500)            # audible, not silence
+        self.assertTrue(np.array_equal(a[:, 0], a[:, 1]))   # chorus off: L == R
 
     def test_tracker_last_voice(self):
         """last_voice follows the voice of the latest NOTE_ON (0 in unison)."""

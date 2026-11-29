@@ -378,10 +378,20 @@ class JunoSynth(wiring.Component):
             setattr(m.submodules, f"out_waveshaper_{lr}", waveshaper)
             setattr(m.submodules, f"out_postvca_{lr}", post)
 
-            dsp.connect_remap(m, vb_split2.o[lr], vca.i, lambda o, i : [
-                i.payload[0].eq(o.payload<<2),
-                i.payload[1].eq(drive_val)
-            ])
+            # dsp.VCA reads i.payload one cycle *after* the handshake (MAC state),
+            # but JunoCore's output doesn't hold its payload after a transfer, so
+            # the VCA multiplied 0 and out2/out3 were silent on hardware. Latch the
+            # sample on the handshake and feed the VCA from the latch.
+            src = vb_split2.o[lr]
+            held = Signal(ASQ, name=f"out_held_{lr}")
+            with m.If(src.valid & src.ready):
+                m.d.sync += held.eq(src.payload)
+            m.d.comb += [
+                vca.i.valid.eq(src.valid),
+                src.ready.eq(vca.i.ready),
+                vca.i.payload[0].eq(held << 2),
+                vca.i.payload[1].eq(drive_val),
+            ]
 
             wiring.connect(m, vca.o, waveshaper.i)
             dsp.connect_remap(m, waveshaper.o, post.i, lambda o, i : [

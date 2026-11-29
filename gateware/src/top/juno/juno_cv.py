@@ -130,9 +130,13 @@ class JunoCvOut(wiring.Component):
         v_lfo = Signal(signed(16))
         v_pitch = Signal(signed(16))
         n = Signal(signed(9))
+        # `n` is registered: the constant multiply below maps to an unregistered
+        # MULT18X18D (~3.9 ns), and without this register it sat behind the
+        # tracker's last-voice note mux on the 60 MHz critical path. One cycle of
+        # latency on a DC-rate pitch CV is irrelevant.
+        m.d.sync += n.eq(self.note - PITCH_REF_NOTE)
         m.d.comb += [
             v_lfo.eq((lfo >> 1) + (lfo >> 3) - (lfo >> 6) + (lfo >> 9)),
-            n.eq(self.note - PITCH_REF_NOTE),
             v_pitch.eq((n * 21333) >> 6),
         ]
         for src, out in ((self.src0, self.out0), (self.src1, self.out1)):

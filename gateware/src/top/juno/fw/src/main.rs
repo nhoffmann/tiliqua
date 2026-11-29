@@ -50,6 +50,10 @@ pub const TICK_PERIOD_MS: u32 = 5;
 const HUE: u8 = 10;
 const PERSIST: u8 = 15;
 const PERSIST_HELP: u8 = 64;
+/// Keep the menu on screen this long after the last encoder touch. The shared
+/// UI library hides it after 1 s (`encoder_fade_ms`), which is short on a synth
+/// with no scope behind the menu.
+const MENU_SHOW_MS: u32 = 4000;
 
 // Mod wheel fully up opens the cutoff by 0.5 (5 octaves). Same as sim_render.py.
 /// Bender -> VCF at full `bend-vcf`: 2 octaves (normalized octaves raw, 1 oct = 3276.8).
@@ -657,7 +661,7 @@ fn main() -> ! {
 
                 (app.synth.voice_notes(),
                  app.synth.voice_cutoffs(),
-                 app.ui.draw(),
+                 app.ui.draw() || app.ui.encoder_recently_touched(MENU_SHOW_MS),
                  save_opts,
                  wipe_opts,
                  preset_write,

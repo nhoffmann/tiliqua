@@ -180,7 +180,19 @@ impl MidiChannel {
     }
 }
 
-// Preset location, Juno-style: bank A-D x patch 1-8 (preset.rs).
+// Preset group (preset.rs locations): USER (flash, A1..H8) or a read-only
+// factory group (factory.rs): Juno-106 group A / B (A11..A88 / B11..B88).
+#[repr(u8)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
+pub enum Group {
+    #[default]
+    #[strum(serialize = "user")] User = 0,
+    #[strum(serialize = "106-a")] J106A = 1,
+    #[strum(serialize = "106-b")] J106B = 2,
+}
+
+// Preset location, Juno-style: bank x patch 1-8 (preset.rs). USER banks are
+// lettered A-H, factory banks numbered 1-8 (the panel shows the digits).
 #[repr(u8)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
 pub enum Bank {
@@ -189,6 +201,10 @@ pub enum Bank {
     #[strum(serialize = "B")] B = 1,
     #[strum(serialize = "C")] C = 2,
     #[strum(serialize = "D")] D = 3,
+    #[strum(serialize = "E")] E = 4,
+    #[strum(serialize = "F")] F = 5,
+    #[strum(serialize = "G")] G = 6,
+    #[strum(serialize = "H")] H = 7,
 }
 
 #[repr(u8)]
@@ -228,14 +244,19 @@ pub struct HelpOpts {
     pub scroll: IntOption<ScrollParams>,
 }
 
-// Presets (Phase 6, preset.rs): 32 slots A1..D8. Turning bank / patch loads the
-// slot immediately (Juno-106 style; MIDI program change 0-31 does the same).
+// Presets (Phase 6, preset.rs): group USER (64 slots A1..H8 in flash) or a
+// read-only factory group (Juno-106 A11..B88). Turning group / bank / patch
+// loads the location immediately (Juno-106 style; MIDI bank select CC 0 +
+// program change does the same, docs/MIDI_CV.md).
 // `write` stores the current sound: first press arms it (`status` shows the
 // target, bank / patch now pick the target without loading), second press
-// writes. `init` loads the default sound. `status`: active location, `*` when
+// writes; USER slots only (arming on a factory patch moves the target to the
+// USER slot with the same bank / patch). `init` loads the default sound. `status`: active location, `*` when
 // edited since load / write.
 #[derive(OptionPage, Clone)]
 pub struct PresetOpts {
+    #[option]
+    pub group: EnumOption<Group>,
     #[option]
     pub bank: EnumOption<Bank>,
     #[option]

@@ -230,6 +230,7 @@ dependencies = [
  "embedded-storage",
  "heapless",
  "log",
+ "micromath",
  "opts",
  "postcard",
  "sequential-storage",

@@ -86,7 +86,8 @@ fn segments(c: u8) -> u8 {
     match c {
         b'0' => 0x3F, b'1' => 0x06, b'2' => 0x5B, b'3' => 0x4F, b'4' => 0x66,
         b'5' => 0x6D, b'6' => 0x7D, b'7' => 0x07, b'8' => 0x7F, b'9' => 0x6F,
-        b'A' => 0x77, b'B' => 0x7C, b'C' => 0x39, b'D' => 0x5E, b'-' => 0x40,
+        b'A' => 0x77, b'B' => 0x7C, b'C' => 0x39, b'D' => 0x5E, b'E' => 0x79,
+        b'F' => 0x71, b'G' => 0x3D, b'H' => 0x76, b'-' => 0x40,
         _ => 0x00,
     }
 }
@@ -110,13 +111,36 @@ where D: DrawTarget<Color = HI8> {
     Ok(())
 }
 
-/// Patch display centred on `cx`: the slot (`A3`) found in the preset status,
-/// `--` without one; the rest of the status as small text to the right.
-pub fn draw_patch<D>(d: &mut D, status: &str, cx: i32, y: i32, hue: u8) -> Result<(), D::Error>
+/// Patch display centred on `cx`, from the preset status:
+/// - USER slot (`A3`): the slot in the digits, the rest of the status (`*`,
+///   `empty`, `write A3?`) as small text to the right;
+/// - factory patch (`106 A11`): bank and patch number in the digits (like the
+///   Juno-106 display), group and patch `name` to the right;
+/// - no location (`init`): `--`.
+pub fn draw_patch<D>(d: &mut D, status: &str, name: &str, cx: i32, y: i32, hue: u8)
+    -> Result<(), D::Error>
 where D: DrawTarget<Color = HI8> {
     let b = status.as_bytes();
+    let digit = |c: u8| (b'1'..=b'8').contains(&c);
+    let factory = (0..b.len().saturating_sub(6)).find(|&i| {
+        b[i..].starts_with(b"106 ") && (b[i + 4] == b'A' || b[i + 4] == b'B')
+            && digit(b[i + 5]) && digit(b[i + 6])
+    });
+    let small = MonoTextStyle::new(&FONT_9X15, HI8::new(hue, 12));
+    if let Some(i) = factory {
+        draw_digit(d, b[i + 5], cx - 34, y, hue)?;
+        draw_digit(d, b[i + 6], cx + 4, y, hue)?;
+        let group = if b[i + 4] == b'A' { "JUNO-106  A" } else { "JUNO-106  B" };
+        Text::with_alignment(group, Point::new(cx + 40, y + 18), small, Alignment::Left).draw(d)?;
+        let mut line: heapless::String<40> = heapless::String::new();
+        let _ = line.push_str(name);
+        let _ = line.push_str(&status[i + 7..]);
+        Text::with_alignment(&line, Point::new(cx + 40, y + 40), small, Alignment::Left).draw(d)?;
+        return Ok(());
+    }
     let slot = (0..b.len().saturating_sub(1))
-        .find(|&i| (b'A'..=b'D').contains(&b[i]) && (b'1'..=b'8').contains(&b[i + 1]))
+        .find(|&i| (b'A'..=b'H').contains(&b[i]) && digit(b[i + 1])
+                   && !b.get(i + 2).is_some_and(|c| c.is_ascii_digit()))
         .map(|i| (b[i], b[i + 1]));
     let (c0, c1) = slot.unwrap_or((b'-', b'-'));
     draw_digit(d, c0, cx - 34, y, hue)?;
@@ -127,9 +151,7 @@ where D: DrawTarget<Color = HI8> {
         _ => status,
     };
     if !extra.is_empty() {
-        Text::with_alignment(extra, Point::new(cx + 40, y + 34),
-                             MonoTextStyle::new(&FONT_9X15, HI8::new(hue, 12)), Alignment::Left)
-            .draw(d)?;
+        Text::with_alignment(extra, Point::new(cx + 40, y + 34), small, Alignment::Left).draw(d)?;
     }
     Ok(())
 }
@@ -265,7 +287,13 @@ where D: DrawTarget<Color = HI8> {
         let mut s: heapless::String<48> = heapless::String::new();
         let _ = s.push_str(opt.name());
         let _ = s.push_str("  ");
-        let _ = s.push_str(&opt.value());
+        // factory banks are numbered (the option value is the USER letter)
+        let bank = opts.tracker.page.value == Page::Preset && opts.selected() == Some(1);
+        if bank && factory_group(opts) {
+            let _ = s.push((b'1' + opts.preset.bank.value as u8) as char);
+        } else {
+            let _ = s.push_str(&opt.value());
+        }
         Text::with_alignment(&s, Point::new(cx, y), big, Alignment::Center).draw(d)?;
     }
     Ok(())
@@ -289,6 +317,8 @@ where D: DrawTarget<Color = HI8> {
 enum W {
     /// Square keys with the label inside, the current one lit (bank / patch buttons).
     Keys(&'static [&'static str]),
+    /// Preset bank keys: A-H in the USER group, 1-8 in a factory group.
+    BankKeys,
     /// LED + label per position, the current one lit (Juno-style switch).
     Leds(&'static [&'static str]),
     /// Single on / off LED.
@@ -312,12 +342,20 @@ const CV_AMT: W = W::HSlider(150, true);
 const CV_OUT: W = W::Leds(&["off", "lfo", "env", "gate", "pitch"]);
 
 // Option indices follow the struct order in options.rs (PresetOpts, CvOpts, MiscOpts).
+const NUM_KEYS: &[&str] = &["1", "2", "3", "4", "5", "6", "7", "8"];
+const LETTER_KEYS: &[&str] = &["A", "B", "C", "D", "E", "F", "G", "H"];
 const PRESET_ROWS: &[Row] = &[
-    ("BANK", &[(0, W::Keys(&["A", "B", "C", "D"]))]),
-    ("PATCH", &[(1, W::Keys(&["1", "2", "3", "4", "5", "6", "7", "8"]))]),
-    ("STATUS", &[(2, W::Window(120))]),
-    ("", &[(3, W::Button("WRITE")), (4, W::Button("INIT"))]),
+    ("GROUP", &[(0, W::Leds(&["user", "106 A", "106 B"]))]),
+    ("BANK", &[(1, W::BankKeys)]),
+    ("PATCH", &[(2, W::Keys(NUM_KEYS))]),
+    ("STATUS", &[(3, W::Window(120))]),
+    ("", &[(4, W::Button("WRITE")), (5, W::Button("INIT"))]),
 ];
+
+/// Preset bank shown as a number (factory groups) instead of the USER letter.
+fn factory_group(opts: &Opts) -> bool {
+    opts.preset.group.value != crate::options::Group::User
+}
 const CV_ROWS: &[Row] = &[
     ("IN0", &[(0, CV_IN), (1, CV_AMT)]),
     ("IN1", &[(2, CV_IN), (3, CV_AMT)]),
@@ -355,6 +393,7 @@ where D: DrawTarget<Color = HI8> {
     let small = MonoTextStyle::new(&FONT_6X10, HI8::new(hue, if sel { 13 } else { 8 }));
     let mid = y + ROW_H / 2;
     match w {
+        W::BankKeys => Ok(0),  // resolved to Keys in draw_rows
         W::Keys(labels) => {
             const KW: i32 = 30;
             const KH: i32 = 22;
@@ -464,6 +503,11 @@ where D: DrawTarget<Color = HI8> {
         let mut x = x0;
         for &(i, w) in items.iter() {
             let Some(opt) = view.get(i) else { continue };
+            let w = match w {
+                W::BankKeys if factory_group(opts) => W::Keys(NUM_KEYS),
+                W::BankKeys => W::Keys(LETTER_KEYS),
+                w => w,
+            };
             let sel = selected == Some(i);
             let width = draw_widget(d, w, *opt, x, ry, sel, editing, hue)?;
             if sel {

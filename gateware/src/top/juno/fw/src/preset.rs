@@ -1,4 +1,4 @@
-//! Presets (Phase 6, docs/PRESETS_PLAN.md): 32 slots A1..D8 holding the patch
+//! Presets (Phase 6, docs/PRESETS_PLAN.md): 64 USER slots A1..H8 holding the patch
 //! options (VOICE, LFO, DCO, VCF, ENV, FX pages; CV / MISC / HELP are system
 //! settings and stay in the upstream option save).
 //!
@@ -8,10 +8,13 @@
 //!   can be added / removed without invalidating stored presets.
 //! - **Store** (`PresetStore`): own `sequential_storage` map in the option storage
 //!   window behind the upstream system part (`split_window`), so wiping the system
-//!   settings keeps the presets. Keys: slot 0..31, `KEY_EDIT` = edit buffer.
+//!   settings keeps the presets. Keys: slot 0..63, `KEY_EDIT` = edit buffer.
+//! - **Factory groups** (`factory.rs`): Juno-106 A11..B88, read-only, built into
+//!   the firmware; see the location layout below.
 //! - **Edit buffer**: current patch + active location, saved automatically
 //!   `AUTOSAVE_MS` after the last edit and restored at boot.
-//! - **Control** (`PresetCtl`): load on bank / patch change, two-press write, init,
+//! - **Control** (`PresetCtl`): load on group / bank / patch change, two-press
+//!   write (USER only), init,
 //!   edited marker. Pure logic; flash IO and option updates happen in `main.rs`.
 
 use core::fmt::Write as _;
@@ -19,9 +22,8 @@ use heapless::String;
 use opts::{OptionPage, OptionString, OptionTrait};
 use strum::IntoEnumIterator;
 
-use crate::options::{AdsrOpts, Bank, DcoOpts, EffectOpts, LfoOpts, Opts, PatchNum, VcfOpts, VoiceOpts};
+use crate::options::{AdsrOpts, Bank, DcoOpts, EffectOpts, Group, LfoOpts, Opts, PatchNum, VcfOpts, VoiceOpts};
 
-pub const N_SLOTS: u8 = 32;
 pub const FORMAT: u8 = 1;
 /// Max record size (header + entries). Today's 32 patch options need ~230 B.
 pub const BLOB_MAX: usize = 512;
@@ -186,24 +188,74 @@ pub fn patch_hash(o: &Opts) -> u32 {
 }
 
 // --- locations ------------------------------------------------------------
+//
+// A location is `group * 64 + bank * 8 + patch` (u8):
+//   0..63    USER A1..H8 (flash, store key = location)
+//   64..127  Juno-106 group A, A11..A88 (factory, read-only)
+//   128..191 Juno-106 group B, B11..B88
+// `NO_SLOT` (0xFF) is never a valid location.
 
-pub fn selected_slot(o: &Opts) -> u8 {
-    (o.preset.bank.value as u8) * 8 + o.preset.patch.value as u8
+pub const GROUP_SIZE: u8 = 64;
+pub const USER_SLOTS: u8 = GROUP_SIZE;
+pub const N_LOCATIONS: u8 = 3 * GROUP_SIZE;
+
+pub fn is_valid(loc: u8) -> bool {
+    loc < N_LOCATIONS
 }
 
-pub fn set_location(o: &mut Opts, slot: u8) {
-    let slot = slot % N_SLOTS;
-    if let Some(b) = Bank::iter().nth((slot / 8) as usize) {
+/// USER locations are the writable ones (flash).
+pub fn is_user(loc: u8) -> bool {
+    loc < USER_SLOTS
+}
+
+/// The factory patch at `loc` (`None` for USER / invalid locations).
+pub fn factory(loc: u8) -> Option<&'static crate::factory::Patch> {
+    match loc {
+        GROUP_SIZE..N_LOCATIONS => crate::factory::J106.get((loc - GROUP_SIZE) as usize),
+        _ => None,
+    }
+}
+
+/// Patch name of `loc` ("" for USER locations).
+pub fn patch_name(loc: u8) -> &'static str {
+    factory(loc).map(|p| p.name).unwrap_or("")
+}
+
+pub fn selected_slot(o: &Opts) -> u8 {
+    (o.preset.group.value as u8) * GROUP_SIZE
+        + (o.preset.bank.value as u8) * 8 + o.preset.patch.value as u8
+}
+
+pub fn set_location(o: &mut Opts, loc: u8) {
+    if !is_valid(loc) {
+        return;
+    }
+    if let Some(g) = Group::iter().nth((loc / GROUP_SIZE) as usize) {
+        o.preset.group.value = g;
+    }
+    if let Some(b) = Bank::iter().nth((loc % GROUP_SIZE / 8) as usize) {
         o.preset.bank.value = b;
     }
-    if let Some(p) = PatchNum::iter().nth((slot % 8) as usize) {
+    if let Some(p) = PatchNum::iter().nth((loc % 8) as usize) {
         o.preset.patch.value = p;
     }
 }
 
-pub fn slot_name(slot: u8) -> String<4> {
+/// The USER location with the same bank / patch as `loc`.
+pub fn user_location(loc: u8) -> u8 {
+    loc % GROUP_SIZE
+}
+
+/// Display name: USER `A1`..`H8`, Juno-106 `106 A11`..`106 B88`.
+pub fn slot_name(loc: u8) -> String<8> {
     let mut s = String::new();
-    write!(&mut s, "{}{}", (b'A' + slot / 8) as char, slot % 8 + 1).ok();
+    let (bank, patch) = (loc % GROUP_SIZE / 8, loc % 8 + 1);
+    if is_user(loc) {
+        write!(&mut s, "{}{}", (b'A' + bank) as char, patch).ok();
+    } else {
+        let g = if loc < 2 * GROUP_SIZE { 'A' } else { 'B' };
+        write!(&mut s, "106 {}{}{}", g, bank + 1, patch).ok();
+    }
     s
 }
 
@@ -225,7 +277,7 @@ pub fn decode_edit(o: &mut Opts, rec: &[u8]) -> Option<(Option<u8>, u32)> {
     if rec.len() < STATE_LEN || rec[0] != 1 || !decode(o, &rec[STATE_LEN..]) {
         return None;
     }
-    let active = if rec[1] < N_SLOTS { Some(rec[1]) } else { None };
+    let active = if is_valid(rec[1]) { Some(rec[1]) } else { None };
     Some((active, u32::from_le_bytes([rec[2], rec[3], rec[4], rec[5]])))
 }
 
@@ -240,8 +292,10 @@ pub enum Action {
     Write(u8),
     /// Load the default sound, no active location.
     Init,
-    /// Write was cancelled: show this location again (no load).
-    Revert(u8),
+    /// Select this location without loading it: a cancelled write shows the
+    /// active location again; arming a write on a factory patch moves the
+    /// target to the USER slot with the same bank / patch.
+    Show(u8),
 }
 
 pub struct PresetCtl {
@@ -285,11 +339,21 @@ impl PresetCtl {
             self.armed_at = None;
         }
         if write {
-            if self.armed_at.take().is_some() {
+            if self.armed_at.is_some() {
+                if !is_user(sel) {
+                    self.armed_at = Some(now);  // factory patches are read-only
+                    return Action::None;
+                }
+                self.armed_at = None;
                 self.last_sel = sel;
                 return Action::Write(sel);
             }
             self.armed_at = Some(now);
+            if !is_user(sel) {
+                let target = user_location(sel);
+                self.last_sel = target;
+                return Action::Show(target);
+            }
             return Action::None;
         }
         if let Some(t) = self.armed_at {
@@ -297,13 +361,15 @@ impl PresetCtl {
                 return Action::None;    // bank / patch pick the write target
             }
             self.armed_at = None;
-            if sel != self.last_sel {
-                if let Some(a) = self.active {
+            // cancelled: show the active location again (the target may have
+            // moved, also by arming on a factory patch)
+            if let Some(a) = self.active {
+                if sel != a {
                     self.last_sel = a;
-                    return Action::Revert(a);
+                    return Action::Show(a);
                 }
-                self.last_sel = sel;
             }
+            self.last_sel = sel;
             return Action::None;
         }
         if sel != self.last_sel {
@@ -331,7 +397,11 @@ impl PresetCtl {
     pub fn status(&self, sel: u8, hash: u32) -> OptionString {
         let mut s = OptionString::new();
         if self.armed() {
-            write!(&mut s, "write {}?", slot_name(sel)).ok();
+            if is_user(sel) {
+                write!(&mut s, "write {}?", slot_name(sel)).ok();
+            } else {
+                write!(&mut s, "write: USER?").ok();
+            }
             return s;
         }
         match self.active {

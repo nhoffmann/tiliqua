@@ -147,16 +147,25 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
                 if cc_num == 1 {
                     app.mod_wheel = val.into();
                 }
+                if cc_num == 0 {
+                    app.bank_select = val.into();
+                }
                 if let Some(action) = app.cc_mapper.process(cc.into(), val.into()) {
                     last_cc_index = Some(action.global_index);
                     apply_cc_action(&mut app.ui.opts, &action);
                 }
             }
-            // Program change 0-31 -> preset A1..D8 (loaded by the main loop)
+            // Program change (loaded by the main loop), bank from CC 0:
+            // 0 = USER, PC 0-63 -> A1..H8; 1 = Juno-106, PC 0-127 -> A11..B88
             if let Ok(MidiMessage::ProgramChange(_, prog)) = MidiMessage::try_parse_slice(&bytes) {
                 let p: u8 = prog.into();
-                if p < preset::N_SLOTS {
-                    preset::set_location(&mut app.ui.opts, p);
+                let loc = match app.bank_select {
+                    0 if p < preset::USER_SLOTS => Some(p),
+                    1 => Some(preset::GROUP_SIZE + p),
+                    _ => None,
+                };
+                if let Some(loc) = loc {
+                    preset::set_location(&mut app.ui.opts, loc);
                     app.program_change = true;
                 }
             }
@@ -383,6 +392,8 @@ struct App {
     uptime_ms: u32,
     // MIDI program change received (bank / patch already set in the options)
     program_change: bool,
+    // MIDI bank select (CC 0) for the next program change: 0 USER, 1 Juno-106
+    bank_select: u8,
     // raw MIDI words for the `serial-debug` dump, printed by the main loop
     midi_log: heapless::Deque<u32, 16>,
 }
@@ -411,6 +422,7 @@ impl App {
             cc_mapper,
             uptime_ms: 0,
             program_change: false,
+            bank_select: 0,
             midi_log: heapless::Deque::new(),
         }
     }
@@ -741,9 +753,19 @@ fn main() -> ! {
             };
             match preset_ctl.step(now, sel, on_preset_page, preset_write, preset_init, program_change) {
                 Action::Load(slot) => {
-                    let n = preset_store.as_mut().and_then(|s| s.load(slot as u32, rec));
-                    let ok = apply(&mut preset_ctl, n.map(|n| &rec[..n]), Some(slot), &mut *opts);
-                    info!("preset: load {}{}", preset::slot_name(slot), if ok { "" } else { " (empty)" });
+                    if let Some(p) = preset::factory(slot) {
+                        critical_section::with(|cs| {
+                            let live = &mut app.borrow_ref_mut(cs).ui.opts;
+                            tiliqua_fw::factory::apply_j106(live, &p.data);
+                            preset::copy_patch(opts, live);
+                        });
+                        preset_ctl.loaded(Some(slot), preset::patch_hash(&opts), false);
+                        info!("preset: load {} {}", preset::slot_name(slot), p.name);
+                    } else {
+                        let n = preset_store.as_mut().and_then(|s| s.load(slot as u32, rec));
+                        let ok = apply(&mut preset_ctl, n.map(|n| &rec[..n]), Some(slot), &mut *opts);
+                        info!("preset: load {}{}", preset::slot_name(slot), if ok { "" } else { " (empty)" });
+                    }
                 }
                 Action::Init => {
                     apply(&mut preset_ctl, None, None, &mut *opts);
@@ -760,7 +782,7 @@ fn main() -> ! {
                         error!("preset: write {} failed", preset::slot_name(slot));
                     }
                 }
-                Action::Revert(slot) => {
+                Action::Show(slot) => {
                     critical_section::with(|cs| {
                         preset::set_location(&mut app.borrow_ref_mut(cs).ui.opts, slot);
                     });
@@ -802,7 +824,8 @@ fn main() -> ! {
             // display); section bar + panel / text menu while the menu is shown.
             let cx = (h_active / 2) as i32;
             if !on_help_page {
-                tiliqua_fw::panel::draw_patch(&mut display, &opts.preset.status.value,
+                let name = preset_ctl.active.map(preset::patch_name).unwrap_or("");
+                tiliqua_fw::panel::draw_patch(&mut display, &opts.preset.status.value, name,
                                               cx, 58, HUE).ok();
             }
             if draw_options || on_help_page {

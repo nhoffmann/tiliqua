@@ -23,3 +23,4 @@ embedded-storage = { version = "0.3.1", default-features = false }
 embassy-futures = "0.1.2"
 embassy-embedded-hal = "0.6.0"
 embassy-sync = "0.8.0"
+micromath = "2.1.0"

@@ -222,16 +222,32 @@ fn edit_buffer_round_trip() {
 fn locations() {
     let mut o = Opts::default();
     assert_eq!(selected_slot(&o), 0);
-    for slot in 0..N_SLOTS {
-        set_location(&mut o, slot);
-        assert_eq!(selected_slot(&o), slot);
+    for loc in 0..N_LOCATIONS {
+        set_location(&mut o, loc);
+        assert_eq!(selected_slot(&o), loc);
     }
     assert_eq!(slot_name(0).as_str(), "A1");
     assert_eq!(slot_name(10).as_str(), "B3");
     assert_eq!(slot_name(31).as_str(), "D8");
+    assert_eq!(slot_name(63).as_str(), "H8");
+    assert_eq!(slot_name(64).as_str(), "106 A11");
+    assert_eq!(slot_name(64 + 63).as_str(), "106 A88");
+    assert_eq!(slot_name(128 + 10).as_str(), "106 B23");
     set_location(&mut o, 18);
+    assert_eq!(o.preset.group.value(), "user");
     assert_eq!(o.preset.bank.value(), "C");
     assert_eq!(o.preset.patch.value(), "3");
+    set_location(&mut o, 128 + 18);
+    assert_eq!(o.preset.group.value(), "106-b");
+    // invalid locations leave the selection alone
+    set_location(&mut o, NO_LOCATION_TEST);
+    assert_eq!(selected_slot(&o), 128 + 18);
+    assert!(is_user(63) && !is_user(64));
+    assert!(factory(63).is_none() && factory(64).is_some() && factory(191).is_some());
+    assert!(factory(192).is_none() && !is_valid(192) && !is_valid(0xFF));
+    assert_eq!(user_location(128 + 18), 18);
+    assert_eq!(patch_name(64), "Brass");
+    assert_eq!(patch_name(3), "");
 }
 
 #[test]
@@ -246,12 +262,13 @@ fn preset_page_and_keys() {
 
 #[test]
 fn store_all_slots_and_edit_buffer() {
+    // the real preset window: 64 KiB option storage - 8 KiB system part
     let size = 14 * SECTOR as u32;
     let mut store = PresetStore::new(RamFlash::new(14), 0..size).unwrap();
     let mut out = [0u8; BLOB_MAX + 8];
     assert_eq!(store.load(3, &mut out), None, "empty slot");
 
-    for slot in 0..N_SLOTS as u32 {
+    for slot in 0..USER_SLOTS as u32 {
         assert!(store.save(slot, &record(&edited(slot as usize))));
     }
     // rewrite a few slots and the edit buffer many times (forces garbage collection)
@@ -261,7 +278,7 @@ fn store_all_slots_and_edit_buffer() {
         let n = encode_edit(&edited(i as usize), Some(5), i, &mut buf).unwrap();
         assert!(store.save(KEY_EDIT, &buf[..n]));
     }
-    for slot in 0..N_SLOTS as u32 {
+    for slot in 0..USER_SLOTS as u32 {
         let n = store.load(slot, &mut out).expect("slot present");
         let mut o = Opts::default();
         assert!(decode(&mut o, &out[..n]));
@@ -284,6 +301,7 @@ fn split_window_keeps_system_part_in_place() {
 
 // --- control ----------------------------------------------------------------
 
+const NO_LOCATION_TEST: u8 = 0xFF;
 const A1: u8 = 0;
 const A3: u8 = 2;
 const C5: u8 = 20;
@@ -324,7 +342,7 @@ fn write_cancels_on_leaving_the_page_or_timeout() {
         let mut c = ctl();
         c.step(0, A1, true, true, false, false);
         c.step(10, C5, true, false, false, false);
-        assert_eq!(c.step(now, C5, on_page, false, false, false), Action::Revert(A1));
+        assert_eq!(c.step(now, C5, on_page, false, false, false), Action::Show(A1));
         assert!(!c.armed());
         assert_eq!(c.step(now + 5, A1, on_page, false, false, false), Action::None);
     }
@@ -365,4 +383,45 @@ fn autosave_after_the_last_edit() {
     // a load changes the location: saved as well
     c.loaded(Some(A3), 102, false);
     assert!(c.autosave_due(20_000, 102));
+}
+
+// --- factory groups -----------------------------------------------------------
+
+const F_A11: u8 = 64;
+const F_B88: u8 = 191;
+
+#[test]
+fn factory_locations_load_but_are_never_written() {
+    let mut c = PresetCtl::new(A1, Some(A1), 100, 100);
+    assert_eq!(c.step(0, F_A11, true, false, false, false), Action::Load(F_A11));
+    c.loaded(Some(F_A11), 200, false);
+    assert_eq!(c.status(F_A11, 200).as_str(), "106 A11");
+    assert_eq!(c.status(F_A11, 201).as_str(), "106 A11*");
+    // arming on a factory patch moves the target to USER A1 (same bank / patch)
+    assert_eq!(c.step(10, F_A11, true, true, false, false), Action::Show(A1));
+    assert!(c.armed());
+    assert_eq!(c.step(20, A1, true, false, false, false), Action::None, "no load while armed");
+    assert_eq!(c.status(A1, 201).as_str(), "write A1?");
+    // picking a factory group again while armed: write refused, stays armed
+    assert_eq!(c.status(F_B88, 201).as_str(), "write: USER?");
+    assert_eq!(c.step(30, F_B88, true, true, false, false), Action::None);
+    assert!(c.armed());
+    assert_eq!(c.step(40, C5, true, true, false, false), Action::Write(C5));
+    assert!(!c.armed());
+}
+
+#[test]
+fn cancelled_write_returns_to_the_factory_patch() {
+    let mut c = PresetCtl::new(F_A11, Some(F_A11), 100, 100);
+    assert_eq!(c.step(0, F_A11, true, true, false, false), Action::Show(A1));
+    assert_eq!(c.step(ARM_TIMEOUT_MS + 1, A1, true, false, false, false), Action::Show(F_A11));
+    assert_eq!(c.step(ARM_TIMEOUT_MS + 5, F_A11, true, false, false, false), Action::None);
+}
+
+#[test]
+fn edit_buffer_keeps_a_factory_location() {
+    let o = Opts::default();
+    let mut buf = [0u8; BLOB_MAX + 8];
+    let n = encode_edit(&o, Some(F_B88), 9, &mut buf).unwrap();
+    assert_eq!(decode_edit(&mut Opts::default(), &buf[..n]), Some((Some(F_B88), 9)));
 }

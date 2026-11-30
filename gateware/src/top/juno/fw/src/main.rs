@@ -817,6 +817,8 @@ fn main() -> ! {
                     tiliqua_fw::panel::draw_sections(&mut display, &opts, cx, 132, HUE).ok();
                     if tiliqua_fw::panel::is_panel_page(page) {
                         tiliqua_fw::panel::draw_panel(&mut display, &opts, cx, 172, 470, HUE).ok();
+                    } else if tiliqua_fw::panel::is_row_page(page) {
+                        tiliqua_fw::panel::draw_rows(&mut display, &opts, cx, 160, HUE).ok();
                     } else {
                         draw::draw_options(&mut display, &*opts, h_active/2-30, 175,
                                            HUE).ok();

@@ -8,6 +8,9 @@
 //!   option list: continuous options as sliders, 2-4 position enums as LED buttons,
 //!   Juno labels, the selected control highlighted and its value printed below.
 //!
+//! - [`draw_rows`]: PRESET, CV and MISC as labelled rows of the same kind of
+//!   controls (LED keys, display windows, horizontal sliders, push buttons).
+//!
 //! Navigation is unchanged (turn = select, press = edit), only the drawing differs.
 
 use tiliqua_hal::embedded_graphics::{
@@ -21,9 +24,14 @@ use opts::Options;
 
 use crate::options::{Opts, Page};
 
-/// Pages drawn as panel sections; the others stay text lists.
+/// Pages drawn as panel sections (sliders / LED groups in columns).
 pub fn is_panel_page(page: Page) -> bool {
     matches!(page, Page::Voice | Page::Lfo | Page::Dco | Page::Vcf | Page::Env | Page::Fx)
+}
+
+/// Pages drawn as rows ([`draw_rows`]).
+pub fn is_row_page(page: Page) -> bool {
+    matches!(page, Page::Preset | Page::Cv | Page::Misc)
 }
 
 const SECTIONS: [(Page, &str); 10] = [
@@ -132,7 +140,7 @@ where D: DrawTarget<Color = HI8> {
 /// itself is selected, with arrows while it is being changed).
 pub fn draw_sections<D>(d: &mut D, opts: &Opts, cx: i32, y: i32, hue: u8) -> Result<(), D::Error>
 where D: DrawTarget<Color = HI8> {
-    const GAP: i32 = 10;
+    const GAP: i32 = 26;     // room for the frame and the < > arrows
     const CW: i32 = 6;      // FONT_6X10 advance
     let total: i32 = SECTIONS.iter().map(|(_, s)| s.len() as i32 * CW).sum::<i32>()
         + GAP * (SECTIONS.len() as i32 - 1);
@@ -150,8 +158,8 @@ where D: DrawTarget<Color = HI8> {
                 .into_styled(stroke(hue, i)).draw(d)?;
             if page_sel && opts.modify() {
                 let s = MonoTextStyle::new(&FONT_6X10, HI8::new(hue, 15));
-                Text::with_alignment("<", Point::new(x - 12, y), s, Alignment::Left).draw(d)?;
-                Text::with_alignment(">", Point::new(x + w + 6, y), s, Alignment::Left).draw(d)?;
+                Text::with_alignment("<", Point::new(x - 14, y), s, Alignment::Left).draw(d)?;
+                Text::with_alignment(">", Point::new(x + w + 8, y), s, Alignment::Left).draw(d)?;
             }
         }
         x += w + GAP;
@@ -242,23 +250,230 @@ where D: DrawTarget<Color = HI8> {
             // frame the selected column; brighter + double while editing
             let f = Rectangle::new(Point::new(x - col / 2 + 2, y - 10),
                                    Size::new((col - 4) as u32, (SLIDER_H + 36) as u32));
-            f.into_styled(stroke(hue, if editing { 15 } else { 7 })).draw(d)?;
-            if editing {
-                f.offset(-2).into_styled(stroke(hue, 10)).draw(d)?;
-            }
+            sel_frame(d, f, editing, hue)?;
         }
     }
-    // value line: selected option's full name + value, or the page while choosing it
-    let vy = y + SLIDER_H + 50;
-    let big = MonoTextStyle::new(&FONT_9X15_BOLD, HI8::new(hue, 15));
-    if let Some(i) = selected {
-        if let Some(opt) = view.get(i) {
-            let mut s: heapless::String<48> = heapless::String::new();
-            let _ = s.push_str(opt.name());
-            let _ = s.push_str("  ");
-            let _ = s.push_str(&opt.value());
-            Text::with_alignment(&s, Point::new(cx, vy), big, Alignment::Center).draw(d)?;
-        }
+    value_line(d, opts, cx, y + SLIDER_H + 50, hue)
+}
+
+/// Selected option's full name + value, centred on `cx`.
+fn value_line<D>(d: &mut D, opts: &Opts, cx: i32, y: i32, hue: u8) -> Result<(), D::Error>
+where D: DrawTarget<Color = HI8> {
+    let view = opts.view().options();
+    if let Some(opt) = opts.selected().and_then(|i| view.get(i)) {
+        let big = MonoTextStyle::new(&FONT_9X15_BOLD, HI8::new(hue, 15));
+        let mut s: heapless::String<48> = heapless::String::new();
+        let _ = s.push_str(opt.name());
+        let _ = s.push_str("  ");
+        let _ = s.push_str(&opt.value());
+        Text::with_alignment(&s, Point::new(cx, y), big, Alignment::Center).draw(d)?;
     }
     Ok(())
+}
+
+/// Frame around a selected control; brighter + double while editing (same as the
+/// panel columns).
+fn sel_frame<D>(d: &mut D, r: Rectangle, editing: bool, hue: u8) -> Result<(), D::Error>
+where D: DrawTarget<Color = HI8> {
+    r.into_styled(stroke(hue, if editing { 15 } else { 7 })).draw(d)?;
+    if editing {
+        r.offset(-2).into_styled(stroke(hue, 10)).draw(d)?;
+    }
+    Ok(())
+}
+
+// --- row pages (PRESET, CV, MISC) -------------------------------------------------
+
+/// How one option is drawn in a row.
+#[derive(Clone, Copy)]
+enum W {
+    /// Square keys with the label inside, the current one lit (bank / patch buttons).
+    Keys(&'static [&'static str]),
+    /// LED + label per position, the current one lit (Juno-style switch).
+    Leds(&'static [&'static str]),
+    /// Single on / off LED.
+    Switch,
+    /// Display window of the given width showing the value (long lists).
+    Window(i32),
+    /// Horizontal slider of the given width; bipolar ones get a centre mark.
+    HSlider(i32, bool),
+    /// Push button (one-shot), lit while it fires.
+    Button(&'static str),
+}
+
+const ROW_H: i32 = 34;
+
+/// (row label, [(option index on the page, widget)])
+type Row = (&'static str, &'static [(usize, W)]);
+
+const ON_OFF: W = W::Switch;
+const CV_IN: W = W::Window(96);
+const CV_AMT: W = W::HSlider(150, true);
+const CV_OUT: W = W::Leds(&["off", "lfo", "env", "gate", "pitch"]);
+
+// Option indices follow the struct order in options.rs (PresetOpts, CvOpts, MiscOpts).
+const PRESET_ROWS: &[Row] = &[
+    ("BANK", &[(0, W::Keys(&["A", "B", "C", "D"]))]),
+    ("PATCH", &[(1, W::Keys(&["1", "2", "3", "4", "5", "6", "7", "8"]))]),
+    ("STATUS", &[(2, W::Window(120))]),
+    ("", &[(3, W::Button("WRITE")), (4, W::Button("INIT"))]),
+];
+const CV_ROWS: &[Row] = &[
+    ("IN0", &[(0, CV_IN), (1, CV_AMT)]),
+    ("IN1", &[(2, CV_IN), (3, CV_AMT)]),
+    ("IN2", &[(4, CV_IN), (5, CV_AMT)]),
+    ("IN3", &[(6, CV_IN), (7, CV_AMT)]),
+    ("OUT0", &[(8, CV_OUT)]),
+    ("OUT1", &[(9, CV_OUT)]),
+];
+const MISC_ROWS: &[Row] = &[
+    ("CC SHOW", &[(0, ON_OFF)]),
+    ("MIDI CH", &[(1, W::Window(60))]),
+    ("USB HOST", &[(2, ON_OFF)]),
+    ("SERIAL", &[(3, ON_OFF)]),
+    ("OPTIONS", &[(4, W::Button("SAVE")), (5, W::Button("WIPE"))]),
+];
+
+fn rows_for(page: Page) -> &'static [Row] {
+    match page {
+        Page::Preset => PRESET_ROWS,
+        Page::Cv => CV_ROWS,
+        Page::Misc => MISC_ROWS,
+        _ => &[],
+    }
+}
+
+fn index_of(p: f32, n: usize) -> usize {
+    let i = ((p * n as f32) + 0.5) as usize;
+    if i >= n { n - 1 } else { i }
+}
+
+/// Draw one widget with its top left at (x, y) (row of height ROW_H); returns its width.
+fn draw_widget<D>(d: &mut D, w: W, opt: &dyn opts::OptionTrait, x: i32, y: i32, sel: bool,
+                  editing: bool, hue: u8) -> Result<i32, D::Error>
+where D: DrawTarget<Color = HI8> {
+    let small = MonoTextStyle::new(&FONT_6X10, HI8::new(hue, if sel { 13 } else { 8 }));
+    let mid = y + ROW_H / 2;
+    match w {
+        W::Keys(labels) => {
+            const KW: i32 = 30;
+            const KH: i32 = 22;
+            const PITCH: i32 = 34;
+            let cur = index_of(opt.percent(), labels.len());
+            for (k, t) in labels.iter().enumerate() {
+                let kx = x + k as i32 * PITCH;
+                let lit = k == cur;
+                let r = Rectangle::new(Point::new(kx, mid - KH / 2), Size::new(KW as u32, KH as u32));
+                if lit {
+                    r.into_styled(style(hue, 4)).draw(d)?;
+                    // LED strip on top of the lit key
+                    Rectangle::new(Point::new(kx + 4, mid - KH / 2 + 2), Size::new((KW - 8) as u32, 3))
+                        .into_styled(style(hue, 15)).draw(d)?;
+                }
+                r.into_styled(stroke(hue, if lit { 12 } else { 5 })).draw(d)?;
+                let ts = MonoTextStyle::new(&FONT_9X15, HI8::new(hue, if lit { 15 } else { 8 }));
+                Text::with_alignment(t, Point::new(kx + KW / 2, mid + 8), ts, Alignment::Center)
+                    .draw(d)?;
+            }
+            Ok(labels.len() as i32 * PITCH - (PITCH - KW))
+        }
+        W::Leds(labels) => {
+            let cur = index_of(opt.percent(), labels.len());
+            let mut lx = x;
+            for (k, t) in labels.iter().enumerate() {
+                Rectangle::new(Point::new(lx, mid - 4), Size::new(12, 8))
+                    .into_styled(style(hue, if k == cur { 15 } else { 2 })).draw(d)?;
+                Text::with_alignment(t, Point::new(lx + 16, mid + 4), small, Alignment::Left).draw(d)?;
+                lx += 16 + t.len() as i32 * 6 + 14;
+            }
+            Ok(lx - x - 14)
+        }
+        W::Switch => {
+            let on = opt.value() == "on";
+            let r = Rectangle::new(Point::new(x, mid - 5), Size::new(17, 10));
+            r.into_styled(style(hue, if on { 15 } else { 2 })).draw(d)?;
+            r.into_styled(stroke(hue, if sel { 12 } else { 6 })).draw(d)?;
+            Text::with_alignment(if on { "on" } else { "off" }, Point::new(x + 24, mid + 4), small,
+                                 Alignment::Left).draw(d)?;
+            Ok(24 + 18)
+        }
+        W::Window(ww) => {
+            let r = Rectangle::new(Point::new(x, mid - 11), Size::new(ww as u32, 22));
+            r.into_styled(stroke(hue, if sel { 10 } else { 5 })).draw(d)?;
+            let mut s: heapless::String<24> = heapless::String::new();
+            for c in opt.value().chars() {
+                let _ = s.push(c.to_ascii_uppercase());
+            }
+            let ts = MonoTextStyle::new(&FONT_9X15, HI8::new(hue, if sel { 15 } else { 11 }));
+            Text::with_alignment(&s, Point::new(x + ww / 2, mid + 5), ts, Alignment::Center).draw(d)?;
+            if sel && editing {
+                let a = MonoTextStyle::new(&FONT_6X10, HI8::new(hue, 15));
+                Text::with_alignment("<", Point::new(x + 3, mid + 4), a, Alignment::Left).draw(d)?;
+                Text::with_alignment(">", Point::new(x + ww - 9, mid + 4), a, Alignment::Left).draw(d)?;
+            }
+            Ok(ww)
+        }
+        W::HSlider(ww, bipolar) => {
+            Line::new(Point::new(x, mid), Point::new(x + ww, mid)).into_styled(stroke(hue, 5)).draw(d)?;
+            for k in 0..=10 {
+                let tx = x + k * ww / 10;
+                let big = k % 5 == 0 && (bipolar || k != 5);
+                let h = if big { 6 } else { 3 };
+                Line::new(Point::new(tx, mid + 8), Point::new(tx, mid + 8 + h))
+                    .into_styled(stroke(hue, 4)).draw(d)?;
+            }
+            let p = opt.percent();
+            let p = if p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p };
+            let px = x + (p * ww as f32) as i32;
+            Rectangle::new(Point::new(px - 5, mid - 9), Size::new(11, 19))
+                .into_styled(style(hue, if sel { 15 } else { 9 })).draw(d)?;
+            Line::new(Point::new(px, mid - 8), Point::new(px, mid + 8))
+                .into_styled(stroke(hue, if sel { 4 } else { 2 })).draw(d)?;
+            Ok(ww)
+        }
+        W::Button(label) => {
+            const BW: i32 = 64;
+            let fired = !opt.value().is_empty();
+            let r = Rectangle::new(Point::new(x, mid - 11), Size::new(BW as u32, 22));
+            if fired {
+                r.into_styled(style(hue, 10)).draw(d)?;
+            }
+            r.into_styled(stroke(hue, if sel { 12 } else { 6 })).draw(d)?;
+            let ts = MonoTextStyle::new(&FONT_6X10, HI8::new(hue, if fired { 0 } else if sel { 15 } else { 9 }));
+            Text::with_alignment(label, Point::new(x + BW / 2, mid + 4), ts, Alignment::Center).draw(d)?;
+            Ok(BW)
+        }
+    }
+}
+
+/// PRESET / CV / MISC as labelled rows from `y`: label column right-aligned left of
+/// `cx - 130`, controls to its right; selection frame + value line as on the panels.
+pub fn draw_rows<D>(d: &mut D, opts: &Opts, cx: i32, y: i32, hue: u8) -> Result<(), D::Error>
+where D: DrawTarget<Color = HI8> {
+    let rows = rows_for(opts.tracker.page.value);
+    let view = opts.view().options();
+    let selected = opts.selected();
+    let editing = opts.modify();
+    let x0 = cx - 130;
+    let mut ry = y;
+    for (label, items) in rows.iter() {
+        let row_sel = items.iter().any(|(i, _)| selected == Some(*i));
+        let ls = MonoTextStyle::new(&FONT_6X10, HI8::new(hue, if row_sel { 15 } else { 9 }));
+        Text::with_alignment(label, Point::new(x0 - 16, ry + ROW_H / 2 + 4), ls, Alignment::Right)
+            .draw(d)?;
+        let mut x = x0;
+        for &(i, w) in items.iter() {
+            let Some(opt) = view.get(i) else { continue };
+            let sel = selected == Some(i);
+            let width = draw_widget(d, w, *opt, x, ry, sel, editing, hue)?;
+            if sel {
+                sel_frame(d, Rectangle::new(Point::new(x - 6, ry + 2),
+                                            Size::new((width + 12) as u32, (ROW_H - 4) as u32)),
+                          editing, hue)?;
+            }
+            x += width + 20;
+        }
+        ry += ROW_H;
+    }
+    value_line(d, opts, cx, ry + 26, hue)
 }

@@ -8,7 +8,6 @@ use irq::handler;
 use core::cell::RefCell;
 use embassy_sync::blocking_mutex::{Mutex as FlashMutex, raw::NoopRawMutex};
 
-use micromath::F32Ext;
 use midi_types::*;
 use midi_convert::parse::MidiTryParseSlice;
 
@@ -596,7 +595,7 @@ fn main() -> ! {
 
         loop {
 
-            let (notes, cutoffs, draw_options, save_opts, wipe_opts,
+            let (draw_options, save_opts, wipe_opts,
                  preset_write, preset_init, program_change, now) = critical_section::with(|cs| {
                 let mut app = app.borrow_ref_mut(cs);
                 // Snapshot of the options for this iteration (drawing, presets)
@@ -659,9 +658,7 @@ fn main() -> ! {
                 // Copy out all the bits of state we need for drawing
                 //
 
-                (app.synth.voice_notes(),
-                 app.synth.voice_cutoffs(),
-                 app.ui.draw() || app.ui.encoder_recently_touched(MENU_SHOW_MS),
+                (app.ui.draw() || app.ui.encoder_recently_touched(MENU_SHOW_MS),
                  save_opts,
                  wipe_opts,
                  preset_write,
@@ -874,15 +871,6 @@ fn main() -> ! {
                 persist.set_persistence(PERSIST);
             }
 
-            if !on_help_page {
-                for ix in 0usize..N_VOICES {
-                    let j = (N_VOICES-1)-ix;
-                    draw::draw_voice(&mut display,
-                                     ((h_active as f32)/2.0f32 + 330.0f32*f32::cos(2.45f32 + 1.5f32 * j as f32 / (N_VOICES as f32))) as i32,
-                                     ((v_active as f32)/2.0f32 + 330.0f32*f32::sin(2.45f32 + 1.5f32 * j as f32 / (N_VOICES as f32))) as u32 - 15,
-                                     notes[ix], cutoffs[ix], HUE).ok();
-                }
-            }
         }
     })
 }

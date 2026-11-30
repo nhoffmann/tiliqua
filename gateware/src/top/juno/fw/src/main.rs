@@ -801,17 +801,30 @@ fn main() -> ! {
 
             let on_help_page = opts.tracker.page.value == Page::Help;
 
+            // Juno-style screen (panel.rs): patch display always (like the 106's LED
+            // display); section bar + panel / text menu while the menu is shown.
+            let cx = (h_active / 2) as i32;
+            if !on_help_page {
+                tiliqua_fw::panel::draw_patch(&mut display, &opts.preset.status.value,
+                                              cx, 58, HUE).ok();
+            }
             if draw_options || on_help_page {
-                let (x, y) = if on_help_page {
-                    (h_active/2-30, v_active-100)
+                let page = opts.tracker.page.value;
+                if on_help_page {
+                    draw::draw_options(&mut display, &*opts, h_active/2-30, v_active-100,
+                                       HUE).ok();
                 } else {
-                    (h_active/2-30, 70)
-                };
-                draw::draw_options(&mut display, &*opts, x, y,
-                                   HUE).ok();
+                    tiliqua_fw::panel::draw_sections(&mut display, &opts, cx, 132, HUE).ok();
+                    if tiliqua_fw::panel::is_panel_page(page) {
+                        tiliqua_fw::panel::draw_panel(&mut display, &opts, cx, 172, 470, HUE).ok();
+                    } else {
+                        draw::draw_options(&mut display, &*opts, h_active/2-30, 175,
+                                           HUE).ok();
+                    }
+                }
                 draw::draw_name(&mut display, h_active/2, v_active-50, HUE,
                                 &bootinfo.manifest.name, &bootinfo.manifest.tag, &modeline).ok();
-                if opts.tracker.page.value == Page::Env {
+                if page == Page::Env {
                     use draw::AdsrPhase;
                     let highlight = opts.selected().and_then(|i| {
                         match opts.view().options()[i].key().value() {
@@ -823,7 +836,7 @@ fn main() -> ! {
                         }
                     });
                     draw::draw_adsr(&mut display,
-                        h_active/2-190, 75,
+                        h_active/2-62, 362,
                         125, 40,
                         opts.adsr.attack.value,
                         opts.adsr.decay.value,
@@ -832,14 +845,14 @@ fn main() -> ! {
                         HUE,
                         highlight).ok();
                 }
-                if opts.tracker.page.value == Page::Dco {
+                if page == Page::Dco {
                     const PREVIEW_LEN: usize = 64;
                     let mut preview = [0i16; PREVIEW_LEN];
                     dco::preview(&mut preview, opts.dco.saw.value == Switch::On,
                                  opts.dco.pulse.value == Switch::On, opts.dco.pw.value,
                                  opts.dco.sub.value);
                     draw::draw_waveform_preview(&mut display,
-                        h_active/2-190, 80,
+                        h_active/2-62, 362,
                         125, 40,
                         HUE,
                         &preview).ok();

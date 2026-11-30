@@ -735,6 +735,82 @@ class JunoVoiceTests(unittest.TestCase):
         sim.run()
         self.assertEqual(got, [(60, 1), (64, 1), (67, 1)])
 
+    def test_tracker_pitch_bend_decode(self):
+        """14-bit pitch bend from two 7-bit data bytes: centre 0, full up / down
+        = +-1 (upstream joined them as 8-bit fields: half range, gaps)."""
+        dut = JunoVoiceTracker(max_voices=6)
+        got = {}
+
+        def msg(value):
+            return {'status': {'kind': Status.Kind.PITCH_BEND, 'nibble': {'channel': 0}},
+                    'midi_payload': {'pitch_bend': {'lsb': value & 0x7F, 'msb': value >> 7}}}
+
+        async def testbench(ctx):
+            for v in (8192, 16383, 0, 8192 + 127, 8192 + 128, 12288):
+                await stream.put(ctx, dut.i, msg(v))
+                await ctx.tick().repeat(4)
+                got[v] = ctx.get(dut.pitch_bend.as_value())
+
+        sim = Simulator(dut)
+        sim.add_clock(1e-6)
+        sim.add_testbench(testbench)
+        sim.run()
+        self.assertEqual(got, {8192: 0, 16383: 32764, 0: -32768,
+                               8192 + 127: 508, 8192 + 128: 512, 12288: 16384})
+
+    def test_tracker_voice_steal(self):
+        """All 6 voices held: a 7th note steals the oldest note's voice (its gate
+        drops first so the envelope retriggers), an 8th the next oldest; a free
+        voice is used before stealing."""
+        dut = JunoVoiceTracker(max_voices=6)
+        log = []
+
+        def on(note):
+            return {'status': {'kind': Status.Kind.NOTE_ON, 'nibble': {'channel': 0}},
+                    'midi_payload': {'note_on': {'note': note, 'velocity': 0x60}}}
+
+        def off(note):
+            return {'status': {'kind': Status.Kind.NOTE_OFF, 'nibble': {'channel': 0}},
+                    'midi_payload': {'note_off': {'note': note, 'velocity': 0}}}
+
+        def sounding(ctx):
+            return sorted(ctx.get(dut.o[n].note) for n in range(6) if ctx.get(dut.o[n].gate))
+
+        async def testbench(ctx):
+            # voice_active stays 0: released voices count as free
+            for note in (60, 62, 64, 65, 67, 69):
+                await stream.put(ctx, dut.i, on(note))
+                await ctx.tick().repeat(20)
+            await stream.put(ctx, dut.i, on(71))          # steals 60
+            await ctx.tick().repeat(20)
+            gap = sounding(ctx)                           # 60's voice gate is low now
+            await ctx.tick().repeat(JunoVoiceTracker.STEAL_GAP + 20)
+            log.append(gap)
+            log.append(sounding(ctx))
+            await stream.put(ctx, dut.i, on(72))          # steals 62
+            await ctx.tick().repeat(JunoVoiceTracker.STEAL_GAP + 40)
+            log.append(sounding(ctx))
+            await stream.put(ctx, dut.i, off(65))
+            await ctx.tick().repeat(20)
+            await stream.put(ctx, dut.i, on(74))          # free voice, no steal
+            await ctx.tick().repeat(40)
+            log.append(sounding(ctx))
+            await stream.put(ctx, dut.i, on(76))          # steals 64 (now oldest)
+            await ctx.tick().repeat(JunoVoiceTracker.STEAL_GAP + 40)
+            log.append(sounding(ctx))
+
+        sim = Simulator(dut)
+        sim.add_clock(1e-6)
+        sim.add_testbench(testbench)
+        sim.run()
+        self.assertEqual(log, [
+            [62, 64, 65, 67, 69],
+            [62, 64, 65, 67, 69, 71],
+            [64, 65, 67, 69, 71, 72],
+            [64, 67, 69, 71, 72, 74],
+            [67, 69, 71, 72, 74, 76],
+        ])
+
     def test_pitch_full_range(self):
         """Pitch within 2 cents from C1 to C7 (catches coarse bass tuning: the
         16-bit freq_inc of the upstream tracker is -25 cents at C1, +13.5 at C2)."""

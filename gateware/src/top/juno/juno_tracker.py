@@ -16,6 +16,12 @@ Copied from ``tiliqua.midi.voice_tracker`` (upstream, unmodified) and reduced:
 - No mod wheel velocity capping (``velocity_mod`` option removed): with a VCA, CC1 = 0
   would mute the synth. ``velocity_on`` holds the note-on velocity (not changed by
   poly pressure).
+- Pitch bend decoded from the two 7-bit data bytes (upstream joins them as 8-bit
+  fields, lsb + 256 * msb, so a full bend reached only half the range, with a gap
+  per MSB step).
+- Voice stealing: with all voices held, a new note takes the voice holding the
+  oldest note (Juno-106 behaviour; upstream drops the note). The stolen voice's
+  gate drops for ``STEAL_GAP`` cycles first, so its envelope retriggers.
 - Unison (Phase 4.6, ``unison`` input): every NOTE_ON goes to all voices (last-note
   priority, no note stack). A new note while the voices are gated changes the pitch
   without retriggering the envelopes (legato; glides with portamento). NOTE_OFF of
@@ -54,6 +60,11 @@ class JunoVoiceTracker(wiring.Component):
     sustained voices have their gates cleared.
     """
 
+    # gate low time for a stolen voice: > 1 audio sample at 60 MHz (the ADSR looks
+    # for gate edges once per sample), here ~68 us
+    STEAL_GAP = 4096
+    AGE_MAX = 15
+
     def __init__(self, max_voices=8, zero_velocity_gate=False):
         self.max_voices = max_voices
         self.zero_velocity_gate = zero_velocity_gate
@@ -83,6 +94,22 @@ class JunoVoiceTracker(wiring.Component):
         # sustain pedal (CC64) state
         sustain_held = Signal()
         sustain_mask = Signal(self.max_voices)
+
+        # note age per voice: NOTE_ON commits since the voice's own note-on
+        # (saturating). The oldest voice is the steal candidate (lowest index on ties).
+        ages = [Signal(range(self.AGE_MAX + 1), name=f"age{n}") for n in range(self.max_voices)]
+        oldest = Signal(range(self.max_voices))
+        best_ix = Signal(range(self.max_voices), name="best_ix0")
+        best_age = Signal(range(self.AGE_MAX + 1), name="best_age0")
+        m.d.comb += [best_ix.eq(0), best_age.eq(ages[0])]
+        for n in range(1, self.max_voices):
+            nix = Signal(range(self.max_voices), name=f"best_ix{n}")
+            nage = Signal(range(self.AGE_MAX + 1), name=f"best_age{n}")
+            older = ages[n] > best_age
+            m.d.comb += [nix.eq(Mux(older, n, best_ix)), nage.eq(Mux(older, ages[n], best_age))]
+            best_ix, best_age = nix, nage
+        m.d.sync += oldest.eq(best_ix)
+        steal_wait = Signal(range(self.STEAL_GAP + 1))
 
         # FSM to process incoming MIDI messages one at a time and update
         # internal memories based on these messagse.
@@ -155,12 +182,27 @@ class JunoVoiceTracker(wiring.Component):
                 with m.Else():
                     m.d.sync += voice_ix_write.eq(voice_ix_write + 1)
                     with m.If(voice_ix_write == self.max_voices - 1):
-                        # no free note slots
-                        m.next = 'WAIT-VALID'
+                        # no free note slot: steal the oldest note
+                        m.d.sync += [voice_ix_write.eq(oldest), steal_wait.eq(self.STEAL_GAP)]
+                        m.next = 'NOTE-ON-STEAL'
+
+            with m.State('NOTE-ON-STEAL'):
+                # release the stolen voice's gate long enough for the ADSR to see it
+                for n in range(self.max_voices):
+                    with m.If(voice_ix_write == n):
+                        m.d.sync += self.o[n].gate.eq(0)
+                m.d.sync += steal_wait.eq(steal_wait - 1)
+                with m.If(steal_wait == 0):
+                    m.next = 'NOTE-ON-COMMIT'
 
             with m.State('NOTE-ON-COMMIT'):
                 # commit the new note to the found slot (unison: to all slots)
                 m.d.sync += self.last_voice.eq(Mux(self.unison, 0, voice_ix_write))
+                for n in range(self.max_voices):
+                    with m.If(self.unison | (voice_ix_write == n)):
+                        m.d.sync += ages[n].eq(0)
+                    with m.Elif(ages[n] != self.AGE_MAX):
+                        m.d.sync += ages[n].eq(ages[n] + 1)
                 for n in range(self.max_voices):
                     with m.If(self.unison | (voice_ix_write == n)):
                         m.d.sync += [
@@ -225,11 +267,12 @@ class JunoVoiceTracker(wiring.Component):
                 m.next = 'WAIT-VALID'
 
             with m.State('PITCH-BEND'):
-                # convert 14-bit pitch bend to 16-bit signed ASQ -1 .. 1
+                # 14-bit pitch bend (two 7-bit data bytes, centre 8192) to
+                # 16-bit signed ASQ -1 .. 1 (full up = 32764)
                 pb = Signal(signed(16))
-                m.d.comb += pb.eq(Cat(msg.midi_payload.pitch_bend.lsb,
-                                      msg.midi_payload.pitch_bend.msb))
-                m.d.sync += self.pitch_bend.as_value().eq(pb-(2*8192))
+                m.d.comb += pb.eq(Cat(msg.midi_payload.pitch_bend.lsb[:7],
+                                      msg.midi_payload.pitch_bend.msb[:7]))
+                m.d.sync += self.pitch_bend.as_value().eq((pb - 8192) << 2)
                 m.next = 'WAIT-VALID'
 
         return m

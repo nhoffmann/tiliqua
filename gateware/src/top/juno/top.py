@@ -701,10 +701,28 @@ class SynthPeripheral(wiring.Component):
 
         return m
 
+def help_text(doc):
+    """Module docstring for the on-screen help page: without the RST directive
+    lines (``.. code-block:: text``) and the blank line after each, which only
+    mean something to the Sphinx docs."""
+    out, skip_blank = [], False
+    for line in doc.splitlines():
+        if line.strip().startswith(".. ") and line.strip().endswith("::") or \
+           line.strip().startswith(".. code-block::"):
+            skip_blank = True
+            continue
+        if skip_blank and not line.strip():
+            skip_blank = False
+            continue
+        skip_blank = False
+        out.append(line)
+    return "\n".join(out)
+
+
 class JunoSoc(TiliquaSoc):
 
     # Used by `tiliqua_soc.py` to create a MODULE_DOCSTRING rust constant used by the 'help' page.
-    module_docstring = sys.modules[__name__].__doc__
+    module_docstring = help_text(sys.modules[__name__].__doc__)
 
     # Stored in manifest and used by bootloader for brief summary of each bitstream.
     bitstream_help = BitstreamHelp(

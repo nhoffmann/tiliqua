@@ -43,7 +43,9 @@ def read_j60(path):
     - HPF positions 0 / 1 / 2 / 3 (flat, ~120 / ~270 / ~570 Hz) -> our flat /
       240 Hz / 240 Hz / 720 Hz (Juno-106 HPF positions 1 / 2 / 2 / 3);
     - PWM source ENV -> MAN (no envelope-driven PWM in the port);
-    - LFO trigger mode and the unknown bit 6 are dropped.
+    - LFO mode manual -> switch byte 2 bit 5 (our extension; Juno-106 data has
+      it 0): LFO `mode` manual, the mod wheel brings the LFO in;
+    - the unknown bit 6 is dropped.
     """
     patches = []
     with open(path, encoding="ascii") as f:
@@ -72,7 +74,7 @@ def read_j60(path):
             hpf60 = {(1, 0): 0, (0, 0): 1, (0, 1): 2, (1, 1): 3}[((w >> 3) & 1, (w >> 4) & 1)]
             hpf106 = (1, 2, 2, 3)[hpf60]
             sw2 = (1 if w & 0x06 else 0) | (w & 1) << 1 | (0 if w & 0x20 else 1) << 2 \
-                  | (3 - hpf106) << 3
+                  | (3 - hpf106) << 3 | ((w >> 7) & 1) << 5
             patches.append((name, sliders + [sw1, sw2]))
     return patches
 

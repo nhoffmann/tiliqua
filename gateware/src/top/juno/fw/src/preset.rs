@@ -57,8 +57,8 @@ macro_rules! patch_pages {
 // `test_preset.rs` checks that this list covers all options of the patch pages.
 macro_rules! patch_layout {
     ($m:ident) => {
-        $m!(voice: VoiceOpts [assign, porta, detune, variance, bend, bend_vcf, wheel]);
-        $m!(lfo: LfoOpts [rate, delay]);
+        $m!(voice: VoiceOpts [assign, porta, detune, variance, bend, bend_vcf, wheel, wheel_vcf]);
+        $m!(lfo: LfoOpts [rate, delay, mode]);
         $m!(dco: DcoOpts [range, lfo, pw, pwm_mode, pulse, saw, sub, noise]);
         $m!(vcf: VcfOpts [hpf, cutoff, reso, env_pol, env_amt, lfo, kbd_track]);
         $m!(adsr: AdsrOpts [vca_mode, attack, decay, sustain, release]);

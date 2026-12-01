@@ -54,7 +54,8 @@ const PERSIST_HELP: u8 = 64;
 /// with no scope behind the menu.
 const MENU_SHOW_MS: u32 = 4000;
 
-// Mod wheel fully up opens the cutoff by 0.5 (5 octaves). Same as sim_render.py.
+/// Mod wheel fully up at full `wheel-vcf`: cutoff +5 octaves (normalized octaves raw).
+const WHEEL_VCF_RANGE: i32 = 16384;
 /// Bender -> VCF at full `bend-vcf`: 2 octaves (normalized octaves raw, 1 oct = 3276.8).
 const BEND_VCF_RANGE: i32 = 6554;
 
@@ -142,7 +143,7 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
                 ((midi_word >> 16) & 0xFF) as u8,
             ];
             if let Ok(MidiMessage::ControlChange(_, cc, val)) = MidiMessage::try_parse_slice(&bytes) {
-                // Mod wheel (CC1) opens the filter cutoff.
+                // Mod wheel (CC1): vibrato (`wheel`) and cutoff (`wheel-vcf`).
                 let cc_num: u8 = cc.into();
                 if cc_num == 1 {
                     app.mod_wheel = val.into();
@@ -216,7 +217,8 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
         app.synth.set_fx(opts.vcf.hpf.value as u8, opts.effect.chorus.value as u8);
 
         // Exponential cutoff (normalized octaves, 32768 = 1.0 = 10 octaves).
-        // Per voice: knob (Juno-106 slider curve) + keyboard tracking (relative to C1) + mod wheel.
+        // Per voice: knob (Juno-106 slider curve) + keyboard tracking (relative to C1)
+        // + bender / mod wheel (VOICE bend-vcf / wheel-vcf) + variance.
         // Env amount (bipolar) and CV in1 are added per sample in gateware.
         {
             let cutoff = vcf::cutoff_knob_to_c(app.cutoff_smoother.proc_u16(opts.vcf.cutoff.value));
@@ -224,12 +226,15 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
             // bender -> VCF (Juno-106 bender VCF sensitivity)
             let bend = i32::from(app.synth.pitch_bend());
             let bend_off = ((bend * i32::from(opts.voice.bend_vcf.value)) >> 15) * BEND_VCF_RANGE >> 15;
+            // mod wheel -> VCF: 0 .. +WHEEL_VCF_RANGE
+            let wheel_off = i32::from(app.mod_wheel) * i32::from(opts.voice.wheel_vcf.value) / 127
+                            * WHEEL_VCF_RANGE >> 15;
             let notes = app.synth.voice_notes();
             for (voice, note) in notes.iter().enumerate() {
                 // kbd * (note - C1) / 12 octaves, 1 octave = 1/10 = 3276.8 raw
                 let track = kbd * (i32::from(*note) - vcf::KBD_REF_NOTE) / 120;
                 let var = variance::cutoff_raw(voice, opts.voice.variance.value);
-                let base = (cutoff + track + bend_off + var).clamp(-32768, 32767);
+                let base = (cutoff + track + bend_off + wheel_off + var).clamp(-32768, 32767);
                 app.synth.set_cutoff_base(voice, base as i16);
             }
             let amt = i32::from(cvk(opts.vcf.env_amt.value, CvTarget::EnvAmt)).min(32767);
@@ -287,7 +292,7 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
         let lfo_knobs = (cvk(opts.lfo.rate.value, CvTarget::LfoRate), opts.lfo.delay.value,
                          cvk(opts.dco.lfo.value, CvTarget::Vibrato),
                          cvk(opts.vcf.lfo.value, CvTarget::VcfLfo),
-                         opts.voice.wheel.value, app.mod_wheel);
+                         opts.voice.wheel.value, app.mod_wheel, opts.lfo.mode.value);
         if app.last_lfo_knobs != Some(lfo_knobs) {
             app.last_lfo_knobs = Some(lfo_knobs);
             app.synth.set_lfo_rate(lfo::rate_inc(lfo_knobs.0));
@@ -295,8 +300,14 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
             // mod wheel = Juno-106 LFO lever: adds vibrato on top of the DCO LFO knob
             let wheel = u32::from(lfo::dco_depth(opts.voice.wheel.value))
                         * u32::from(app.mod_wheel) / 127;
-            let dco = (u32::from(lfo::dco_depth(lfo_knobs.2)) + wheel).min(65535) as u16;
-            app.synth.set_lfo_depths(dco, lfo::vcf_depth(lfo_knobs.3));
+            // LFO mode manual (Juno-60 trigger button): the patch's LFO depths
+            // only as far as the mod wheel is up
+            let trig = |d: u16| match lfo_knobs.6 {
+                LfoMode::Auto => u32::from(d),
+                LfoMode::Manual => u32::from(d) * u32::from(app.mod_wheel) / 127,
+            };
+            let dco = (trig(lfo::dco_depth(lfo_knobs.2)) + wheel).min(65535) as u16;
+            app.synth.set_lfo_depths(dco, trig(lfo::vcf_depth(lfo_knobs.3)) as u16);
         }
     });
 }
@@ -326,9 +337,11 @@ fn build_cc_mapper(opts: &Opts) -> MidiCcMapper {
     m.add(42, global_index(opts, &opts.voice.bend),      CcMapMode::Absolute);
     m.add(43, global_index(opts, &opts.voice.bend_vcf),  CcMapMode::Absolute);
     m.add(44, global_index(opts, &opts.voice.wheel),     CcMapMode::Absolute);
+    m.add(45, global_index(opts, &opts.voice.wheel_vcf), CcMapMode::Absolute);
     // LFO page (CC 24-25)
     m.add(24, global_index(opts, &opts.lfo.rate),        CcMapMode::Absolute);
     m.add(25, global_index(opts, &opts.lfo.delay),       CcMapMode::Absolute);
+    m.add(46, global_index(opts, &opts.lfo.mode),        CcMapMode::Absolute);
     // DCO page (CC 16-22)
     m.add(15, global_index(opts, &opts.dco.range),       CcMapMode::Absolute);
     m.add(16, global_index(opts, &opts.dco.pwm_mode),    CcMapMode::Absolute);
@@ -375,7 +388,7 @@ struct App {
     // last envelope knobs written (attack, decay, release)
     last_env_knobs: Option<(u16, u16, u16)>,
     // last LFO knobs written (rate, delay, dco depth, vcf depth)
-    last_lfo_knobs: Option<(u16, u16, u16, u16, u16, u8)>,
+    last_lfo_knobs: Option<(u16, u16, u16, u16, u16, u8, LfoMode)>,
     // last portamento knob written
     last_porta: Option<u16>,
     // last key assign / detune / variance written

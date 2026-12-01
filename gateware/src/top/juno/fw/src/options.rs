@@ -119,6 +119,16 @@ pub enum PwmMode {
     Lfo,
 }
 
+/// Juno-60 LFO mode. Auto: the LFO always reaches DCO / VCF. Manual: only as far
+/// as the mod wheel is up (the Juno-60 LFO trigger button, proportional).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
+#[strum(serialize_all = "kebab-case")]
+pub enum LfoMode {
+    #[default]
+    Auto,
+    Manual,
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
 #[strum(serialize_all = "kebab-case")]
 pub enum VcaMode {
@@ -278,7 +288,8 @@ pub struct PresetOpts {
 // variance (1.0 = KR-106 tolerances: pitch +-3 cents, cutoff +-5 %; fw variance.rs).
 // Performance (Juno-106 bender section): bend range (semitones), bender -> VCF
 // (0 .. +-2 octaves), mod wheel -> vibrato depth (the Juno-106 LFO lever; same
-// curve as the DCO LFO knob, added to it).
+// curve as the DCO LFO knob, added to it), mod wheel -> VCF (opens the cutoff,
+// 0 .. +5 octaves at full wheel; not on a Juno, default off).
 #[derive(OptionPage, Clone)]
 pub struct VoiceOpts {
     #[option]
@@ -295,6 +306,8 @@ pub struct VoiceOpts {
     pub bend_vcf: IntOption<LevelParams>,
     #[option(16384)]
     pub wheel: IntOption<LevelParams>,
+    #[option(0)]
+    pub wheel_vcf: IntOption<LevelParams>,
 }
 
 // Juno LFO (JunoLfo): one global triangle LFO with delay (fade-in after a new
@@ -307,6 +320,8 @@ pub struct LfoOpts {
     pub rate: IntOption<LevelParams>,
     #[option(0)]
     pub delay: IntOption<LevelParams>,
+    #[option]
+    pub mode: EnumOption<LfoMode>,
 }
 
 // Juno DCO mixer (MultiJunoOsc): saw / pulse on-off, pulse width,

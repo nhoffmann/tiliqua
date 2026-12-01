@@ -17,16 +17,16 @@
 //! | 3    | DCO PWM     | 11-14| ENV A D S R |
 //! | 4    | DCO noise   | 15   | DCO sub     |
 //! | 5    | VCF freq    | 16   | SW1: bit 0-2 16'/8'/4', 3 pulse, 4 saw, 5 chorus off, 6 chorus I (else II) |
-//! | 6    | VCF res     | 17   | SW2: bit 0 PWM manual, 1 env -, 2 VCA gate, 3-4 HPF (3 - value) |
+//! | 6    | VCF res     | 17   | SW2: bit 0 PWM manual, 1 env -, 2 VCA gate, 3-4 HPF (3 - value), 5 LFO manual (ours, Juno-60) |
 //! | 7    | VCF env     |      |             |
 //!
 //! Options a Juno-106 patch doesn't hold (portamento, unison, detune, variance,
-//! bend / wheel, drive) are reset to their defaults.
+//! bend / wheel / wheel-vcf, drive) are reset to their defaults.
 
 #[allow(unused_imports)]  // no_std powf; std has its own on the host tests
 use micromath::F32Ext;
 
-use crate::options::{ChorusMode, DcoRange, EnvPolarity, HpfMode, Opts, PwmMode, Switch, VcaMode};
+use crate::options::{ChorusMode, DcoRange, EnvPolarity, HpfMode, LfoMode, Opts, PwmMode, Switch, VcaMode};
 use crate::preset;
 
 pub struct Patch {
@@ -100,4 +100,7 @@ pub fn apply_j106(o: &mut Opts, d: &[u8; 18]) {
         2 => HpfMode::Hz240,
         _ => HpfMode::Hz720,
     };
+    // bit 5: our extension, not in Juno-106 data (always 0 there): Juno-60 LFO
+    // mode manual (set by gen_factory.py from the Juno-60 tape)
+    o.lfo.mode.value = if sw2 & 0x20 != 0 { LfoMode::Manual } else { LfoMode::Auto };
 }

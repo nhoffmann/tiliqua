@@ -106,9 +106,12 @@ can also be used to control most of these through CCs as follows:
         VOICE   bend          42  pitch bend range (0 .. 12 semitones)
         VOICE   bend-vcf      43  pitch bend -> filter cutoff (0 .. +-2 octaves)
         VOICE   wheel         44  mod wheel -> vibrato depth (Juno-106 LFO lever)
+        VOICE   wheel-vcf     45  mod wheel -> filter cutoff (0 .. +5 octaves)
 
         LFO     rate          24  LFO rate (0.05 .. 29.5 Hz)
         LFO     delay         25  LFO fade-in after a new note (0 .. 3.4 s)
+        LFO     mode          46  auto / manual (manual: LFO only as far as the
+                                   mod wheel is up, Juno-60 LFO trigger)
 
         DCO     range         15  16' / 8' / 4' (octave)
         DCO     lfo           22  LFO -> pitch (vibrato depth)
@@ -145,7 +148,8 @@ can also be used to control most of these through CCs as follows:
         MISC    wipe-opts      -  reset all options to defaults (keeps presets)
 
     MIDI CC 1 (mod wheel) adds vibrato (Juno-106 LFO lever, VOICE `wheel`
-    sensitivity). Pitch bend: range 0..12 semitones (VOICE `bend`), optionally
+    sensitivity) and opens the filter (VOICE `wheel-vcf`, default off). With
+    LFO `mode` manual it also brings in the patch's LFO (DCO and VCF depth). Pitch bend: range 0..12 semitones (VOICE `bend`), optionally
     also to the filter (VOICE `bend-vcf`). CC 64 (sustain pedal) holds voices.
 
     Presets store the VOICE, LFO, DCO, VCF, ENV and FX pages. The current
@@ -239,7 +243,7 @@ class JunoSynth(wiring.Component):
     # Jack detection (directly from pmod hardware)
     jack: In(unsigned(8))
 
-    # Per-voice cutoff base (firmware: knob + keyboard tracking + mod wheel)
+    # Per-voice cutoff base (firmware: knob + keyboard tracking + bend / mod wheel)
     voice_cutoff_base: In(ASQ).array(N_VOICES)
 
     voice_states: Out(JunoVoiceState).array(N_VOICES)

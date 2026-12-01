@@ -106,11 +106,13 @@ fn options_outside_a_juno_106_patch_are_reset() {
     o.voice.porta.value = 1234;
     o.voice.assign.value = AssignMode::Unison;
     o.effect.drive.value = 4096;
+    o.voice.wheel_vcf.value = 20000;
     o.cv.amt0.value = 77;                       // system option: untouched
     apply_j106(&mut o, &J106[5].data);
     assert_eq!(o.voice.porta.value, 0);
     assert_eq!(o.voice.assign.value, AssignMode::Poly);
     assert_eq!(o.effect.drive.value, 0);
+    assert_eq!(o.voice.wheel_vcf.value, 0, "wheel-vcf off on factory patches");
     assert_eq!(o.cv.amt0.value, 77);
 }
 
@@ -127,4 +129,26 @@ fn every_factory_patch_survives_a_preset_record() {
         assert_eq!(preset::patch_hash(&back), preset::patch_hash(&o), "{}", p.name);
         assert_eq!(back.vcf.cutoff.value(), o.vcf.cutoff.value());
     }
+}
+
+#[test]
+fn juno60_lfo_mode() {
+    // switch byte 2 bit 5 (our extension) = LFO mode manual
+    let mut d = [0u8; 18];
+    let mut o = Opts::default();
+    d[17] = 0x20;
+    apply_j106(&mut o, &d);
+    assert_eq!(o.lfo.mode.value, LfoMode::Manual);
+    d[17] = 0;
+    apply_j106(&mut o, &d);
+    assert_eq!(o.lfo.mode.value, LfoMode::Auto, "reset by the next load");
+    // Juno-60 tape: A21 Piano 1 is manual (DCO LFO only with the trigger), A11 auto
+    apply_j106(&mut o, &J60[8].data);
+    assert_eq!((J60[8].name, o.lfo.mode.value), ("Piano 1", LfoMode::Manual));
+    assert!(o.dco.lfo.value > 0);
+    apply_j106(&mut o, &J60[0].data);
+    assert_eq!(o.lfo.mode.value, LfoMode::Auto);
+    assert_eq!(J60.iter().filter(|p| p.data[17] & 0x20 != 0).count(), 29);
+    // Juno-106 patches have no LFO mode: all auto
+    assert!(J106.iter().all(|p| p.data[17] & 0x20 == 0));
 }

@@ -44,8 +44,8 @@ const SECTIONS: [(Page, &str); 10] = [
 fn label(name: &str) -> &str {
     match name {
         "assign" => "ASSIGN", "porta" => "PORTA", "detune" => "DETUNE",
-        "variance" => "VAR", "bend" => "BEND", "bend-vcf" => "B>VCF", "wheel" => "WHEEL",
-        "rate" => "RATE", "delay" => "DELAY",
+        "variance" => "VAR", "bend" => "BEND", "bend-vcf" => "B>VCF", "wheel" => "WHEEL", "wheel-vcf" => "W>VCF",
+        "rate" => "RATE", "delay" => "DELAY", "mode" => "MODE",
         "range" => "RANGE", "lfo" => "LFO", "pw" => "PW", "pwm-mode" => "PWM",
         "pulse" => "PULSE", "saw" => "SAW", "sub" => "SUB", "noise" => "NOISE",
         "hpf" => "HPF", "cutoff" => "FREQ", "reso" => "RES", "env-pol" => "POL",
@@ -67,6 +67,7 @@ fn led_labels(name: &str) -> &'static [&'static str] {
         "pwm-mode" => &["man", "lfo"],
         "env-pol" => &["+", "-"],
         "vca-mode" => &["env", "gate"],
+        "mode" => &["auto", "man"],
         _ => &[],
     }
 }

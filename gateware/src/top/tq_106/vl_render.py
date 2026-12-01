@@ -24,8 +24,8 @@ import numpy as np
 
 from amaranth.back import verilog
 
-from top.juno.juno_core import JunoCore
-from top.juno.sim_render import N_VOICES, prepare
+from top.tq_106.juno_core import JunoCore
+from top.tq_106.sim_render import N_VOICES, prepare
 
 HARNESS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vl_harness.cpp")
 BUILD_ROOT = os.path.join("build", "juno_vl")

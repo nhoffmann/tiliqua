@@ -51,8 +51,8 @@ try:
     import ladder_model as LM
     import adsr_model as AM
 except ImportError:
-    from top.juno import ladder_model as LM
-    from top.juno import adsr_model as AM
+    from top.tq_106 import ladder_model as LM
+    from top.tq_106 import adsr_model as AM
 
 
 class PipelinedMAC(mac.MAC):
@@ -216,7 +216,7 @@ class MultiJunoOsc(wiring.Component):
     N Juno DCOs (Juno port): curved saw, pulse, sub-oscillator and shared noise
     with the Juno mixer, band-limited with 2-point PolyBLEP.
 
-    Bit-exact with ``top.juno.osc_model.OscModel`` (see there for the algorithm).
+    Bit-exact with ``top.tq_106.osc_model.OscModel`` (see there for the algorithm).
     Pitch per voice in semitones (``PitchToInc``); mixer settings are global:
     ``saw_en``, ``pulse_en``, ``pw_point`` (UQ(0,16) phase of the pulse rising edge),
     ``sub_gain`` and ``noise_gain`` (UQ(0,16)).
@@ -512,7 +512,7 @@ class MultiJunoOsc(wiring.Component):
 class MultiADSR(wiring.Component):
     """
     N Juno-106-style envelope generators (Juno port, Phase 4.2), bit-exact with
-    ``top.juno.adsr_model.AdsrModel`` (see there for the algorithm):
+    ``top.tq_106.adsr_model.AdsrModel`` (see there for the algorithm):
 
     - 32-bit level per voice; linear attack (32-bit increment);
     - exponential decay toward 0 that stops at the sustain level, exponential
@@ -704,7 +704,7 @@ class MultiLadder(wiring.Component):
     N Juno-style 4-pole ladder low-pass filters (Juno port, layer 1), with the
     Phase 1b exponential cutoff path, a DC block, the VCA and VCA Gate mode.
 
-    Bit-exact with ``top.juno.ladder_model.LadderModel`` (see there for the
+    Bit-exact with ``top.tq_106.ladder_model.LadderModel`` (see there for the
     algorithm): zero-delay-feedback TPT ladder, tanh (LUT) on the stage input,
     resonance ``k = 4.5 res``, Q compensation ``1 + 0.5 res^2``, 2x oversampling
     (input held, outputs averaged). ``reso`` is the resonance knob 0..32768.

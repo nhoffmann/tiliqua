@@ -26,10 +26,10 @@ try:
     from juno_fx import JunoFx
     from juno_glide import JunoGlide, COEF_BITS as GLIDE_COEF_BITS, DETUNE_BITS
 except ImportError:
-    from top.juno.juno_voice import JunoVoice, MultiADSR, PipelinedMAC, PitchToInc
-    from top.juno.juno_lfo import JunoLfo
-    from top.juno.juno_fx import JunoFx
-    from top.juno.juno_glide import JunoGlide, COEF_BITS as GLIDE_COEF_BITS, DETUNE_BITS
+    from top.tq_106.juno_voice import JunoVoice, MultiADSR, PipelinedMAC, PitchToInc
+    from top.tq_106.juno_lfo import JunoLfo
+    from top.tq_106.juno_fx import JunoFx
+    from top.tq_106.juno_glide import JunoGlide, COEF_BITS as GLIDE_COEF_BITS, DETUNE_BITS
 
 
 class JunoCore(wiring.Component):

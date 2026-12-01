@@ -27,7 +27,7 @@ from tiliqua.dsp import ASQ
 try:
     from juno_voice import PitchToInc, clamp_bits
 except ImportError:
-    from top.juno.juno_voice import PitchToInc, clamp_bits
+    from top.tq_106.juno_voice import PitchToInc, clamp_bits
 
 AMT_ONE = 1 << 14
 

@@ -2,7 +2,7 @@
 """
 Menu screenshots of the juno build without hardware: one PNG per menu page.
 
-Runs the upstream full-SoC Verilator simulation (``juno sim``: gateware + CPU +
+Runs the upstream full-SoC Verilator simulation (``tq-106 sim``: gateware + CPU +
 real firmware, video frames as BMP) with the firmware built with
 ``--features sim_pages``, which steps to the next menu page every 400 ms (the
 harness has no encoder) and logs ``sim_pages: page <name>`` on the UART. The last
@@ -11,13 +11,13 @@ menu block (``--full`` keeps the whole frame).
 
 Usage (from ``gateware/``, takes a few minutes; Verilator build ~2 min, ~1 frame/s)::
 
-    pdm run python -m top.juno.sim_ui [--out build/juno_ui] [--modeline 1280x720p60] [--full]
+    pdm run python -m top.tq_106.sim_ui [--out build/juno_ui] [--modeline 1280x720p60] [--full]
 
 Stack high-water measurement (``--features sim_stack``: scripted MIDI, preset and
 option activity on a PSRAM-backed option storage, ``stack_watch`` logging; runs
 the whole 5 s and prints the firmware log)::
 
-    pdm run python -m top.juno.sim_ui --features sim_stack --out build/juno_stack
+    pdm run python -m top.tq_106.sim_ui --features sim_stack --out build/juno_stack
 
 Upstream ``tiliqua.build.sim`` is used unchanged; this script only wraps its
 subprocess calls at runtime:
@@ -69,10 +69,10 @@ def crop_menu(im):
 
 
 def build_sim(modeline, features):
-    """Run ``juno sim`` up to (not including) the simulator run. Returns the binary path."""
+    """Run ``tq-106 sim`` up to (not including) the simulator run. Returns the binary path."""
     import tiliqua.build.sim as tsim
     sys.path.insert(0, JUNO)    # top.py imports its sibling modules directly
-    from top.juno.top import JunoSoc, archiver_callback, juno_sim_ports, SIM_HARNESS
+    from top.tq_106.top import JunoSoc, archiver_callback, juno_sim_ports, SIM_HARNESS
     from tiliqua.build.cli import top_level_cli
 
     real_check_call = subprocess.check_call
@@ -80,7 +80,7 @@ def build_sim(modeline, features):
 
     def check_call(cmd, *args, **kwargs):
         if cmd and cmd[0] == "verilator":
-            if features:    # None: the normal firmware.bin built by `juno sim`
+            if features:    # None: the normal firmware.bin built by `tq-106 sim`
                 fw_bin = next(c for c in cmd if "FIRMWARE_BIN_PATH" in c)
                 path = re.search(r'FIRMWARE_BIN_PATH=\\"(.*)\\"', fw_bin).group(1)
                 sim_bin = os.path.join(os.path.dirname(path), "firmware_sim.bin")
@@ -96,7 +96,7 @@ def build_sim(modeline, features):
         return real_check_call(cmd, *args, **kwargs)
 
     tsim.subprocess.check_call = check_call
-    sys.argv = ["src/top/juno/top.py", "sim", "--hw", "r5", "--modeline", modeline]
+    sys.argv = ["src/top/tq_106/top.py", "sim", "--hw", "r5", "--modeline", modeline]
     try:
         top_level_cli(JunoSoc, path=JUNO, archiver_callback=archiver_callback,
                       sim_ports=juno_sim_ports, sim_harness=SIM_HARNESS)
@@ -217,7 +217,7 @@ def main():
     binary = os.path.join(GATEWARE, "build", "obj_dir", "Vtiliqua_soc")
     if args.reuse and os.path.exists(binary):
         # the simulator loads FIRMWARE_BIN_PATH (firmware_sim.bin) at startup
-        sim_bin = os.path.join(GATEWARE, "build", "juno-r5", "firmware_sim.bin")
+        sim_bin = os.path.join(GATEWARE, "build", "tq-106-r5", "firmware_sim.bin")
         print(f"sim_ui: reusing {binary}, firmware ({args.features}) -> {sim_bin}")
         subprocess.check_call(["cargo", "objcopy", "--release", "--features", args.features,
                                "--", "-Obinary", sim_bin], cwd=FW)

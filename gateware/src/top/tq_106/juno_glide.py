@@ -34,7 +34,7 @@ from amaranth.lib.wiring import In, Out
 try:
     from juno_voice import PitchToInc
 except ImportError:
-    from top.juno.juno_voice import PitchToInc
+    from top.tq_106.juno_voice import PitchToInc
 
 FRAC = 14
 COEF_BITS = 18

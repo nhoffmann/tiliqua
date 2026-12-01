@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: CERN-OHL-S-2.0
 """
-Tests for the Juno voice engine (``top/juno/juno_voice.py``), driven through
-the offline renderer in ``top/juno/sim_render.py``.
+Tests for the Juno voice engine (``top/tq_106/juno_voice.py``), driven through
+the offline renderer in ``top/tq_106/sim_render.py``.
 
 Simulation is slow (~3 min per second of audio), so each test renders at most
 a few thousand samples. Longer renders for listening:
-``pdm run python -m top.juno.sim_render``.
+``pdm run python -m top.tq_106.sim_render``.
 """
 
 import unittest
@@ -20,23 +20,23 @@ from amaranth_future import fixed
 
 from tiliqua.dsp import ASQ, mac
 LADDER_X_SQ = mac.SQNative
-from top.juno.juno_voice import MultiADSR, MultiJunoOsc, MultiLadder, PipelinedMAC, PitchToInc
-from top.juno.juno_lfo import JunoLfo, JunoLfoModel
-from top.juno.osc_model import OscModel
-from top.juno.ladder_model import LadderModel
-from top.juno.fx_model import FxModel
-from top.juno.adsr_model import AdsrModel, attack_inc_for_time, eps_for_time
-from top.juno.juno_fx import JunoFx
-from top.juno.juno_glide import GlideModel, JunoGlide, glide_coef, glide_time
-from top.juno.juno_tracker import JunoVoiceTracker
-from top.juno import juno_output as out_stage
-from top.juno.juno_cv import (JunoCvRouter, JunoCvOut, pitch_from_cv, cutoff_from_cv,
+from top.tq_106.juno_voice import MultiADSR, MultiJunoOsc, MultiLadder, PipelinedMAC, PitchToInc
+from top.tq_106.juno_lfo import JunoLfo, JunoLfoModel
+from top.tq_106.osc_model import OscModel
+from top.tq_106.ladder_model import LadderModel
+from top.tq_106.fx_model import FxModel
+from top.tq_106.adsr_model import AdsrModel, attack_inc_for_time, eps_for_time
+from top.tq_106.juno_fx import JunoFx
+from top.tq_106.juno_glide import GlideModel, JunoGlide, glide_coef, glide_time
+from top.tq_106.juno_tracker import JunoVoiceTracker
+from top.tq_106 import juno_output as out_stage
+from top.tq_106.juno_cv import (JunoCvRouter, JunoCvOut, pitch_from_cv, cutoff_from_cv,
                               cv_out_model, OUT_PITCH, OUT_LFO)
 from tiliqua.midi.types import Status
 from tiliqua.test import stream
-from top.juno.sim_render import FS, Note, Params, prepare, pw_knob_to_point
-from top.juno.sim_render import render as render_amaranth
-from top.juno import vl_render
+from top.tq_106.sim_render import FS, Note, Params, prepare, pw_knob_to_point
+from top.tq_106.sim_render import render as render_amaranth
+from top.tq_106 import vl_render
 
 # Render-based tests use Verilator (bit-identical to amaranth.sim, see
 # test_verilator_engine_matches_amaranth, ~100x faster); amaranth.sim is the
@@ -676,9 +676,9 @@ class JunoVoiceTests(unittest.TestCase):
         the hardware was silent while every JunoCore render sounded fine."""
         import os
         import sys
-        import top.juno
-        sys.path.append(os.path.dirname(top.juno.__file__))   # top.py's bare imports
-        from top.juno.top import JunoSynth
+        import top.tq_106
+        sys.path.append(os.path.dirname(top.tq_106.__file__))   # top.py's bare imports
+        from top.tq_106.top import JunoSynth
 
         _, settings, _ = prepare([Note(0, 60, 0.0, 1.0)], 0.01,
                                  Params(sustain=1.0, cutoff=0.6))

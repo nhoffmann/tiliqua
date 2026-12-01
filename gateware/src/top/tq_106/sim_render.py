@@ -12,7 +12,7 @@ portamento), like the juno top level.
 
 Usage (writes WAVs to ``build/juno_sim/``)::
 
-    pdm run python -m top.juno.sim_render [--seconds 0.5] [--engine vl|amaranth] [scene ...]
+    pdm run python -m top.tq_106.sim_render [--seconds 0.5] [--engine vl|amaranth] [scene ...]
 
 ``--engine vl`` (default) renders with Verilator (``vl_render.py``, seconds per
 clip, bit-identical); ``amaranth`` uses amaranth.sim (~15 min per second).
@@ -31,12 +31,12 @@ from amaranth_future import fixed
 from tiliqua.dsp import ASQ
 from tiliqua.test import stream
 
-from top.juno.juno_core import JunoCore
-from top.juno.juno_lfo import pw_knob_to_point
-from top.juno.juno_voice import MultiADSR, MultiLadder, PitchToInc
-from top.juno.ladder_model import KBD_REF_NOTE, res_knob_to_reg
-from top.juno.adsr_model import attack_inc_for_time, eps_for_time
-from top.juno.juno_glide import DETUNE_BITS, glide_coef
+from top.tq_106.juno_core import JunoCore
+from top.tq_106.juno_lfo import pw_knob_to_point
+from top.tq_106.juno_voice import MultiADSR, MultiLadder, PitchToInc
+from top.tq_106.ladder_model import KBD_REF_NOTE, res_knob_to_reg
+from top.tq_106.adsr_model import attack_inc_for_time, eps_for_time
+from top.tq_106.juno_glide import DETUNE_BITS, glide_coef
 
 FS = 48000
 N_VOICES = 6
@@ -343,7 +343,7 @@ def main():
     parser.add_argument("scenes", nargs="*", default=list(SCENES))
     args = parser.parse_args()
     if args.engine == "vl":
-        from top.juno.vl_render import build, render_vl as engine
+        from top.tq_106.vl_render import build, render_vl as engine
         build(verbose=True)
     else:
         engine = render
@@ -352,7 +352,7 @@ def main():
         notes, params = SCENES[name]
         audio = engine(notes(args.seconds), args.seconds, params)
         if not args.raw:
-            from top.juno import juno_output
+            from top.tq_106 import juno_output
             level = juno_output.LEVEL_DEFAULT if args.level is None else args.level
             audio = juno_output.output(audio, level, args.drive)
         path = os.path.join(args.out, f"{name}.wav")

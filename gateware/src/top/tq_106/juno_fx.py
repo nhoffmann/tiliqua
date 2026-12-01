@@ -3,7 +3,7 @@
 ``JunoFx``: Juno global effects on the mono voice sum (Juno port, Phase 3):
 4-position HPF, then a BBD-style stereo chorus (Off / I / II / I+II).
 
-Bit-exact with ``top.juno.fx_model.FxModel`` (see there for the algorithm).
+Bit-exact with ``top.tq_106.fx_model.FxModel`` (see there for the algorithm).
 One ``PipelinedMAC``, ~12 multiplies per sample (~60 cycles), one 512-sample
 delay line (1 BRAM).
 """
@@ -19,7 +19,7 @@ from tiliqua.dsp import ASQ, mac
 try:
     import fx_model as FM
 except ImportError:
-    from top.juno import fx_model as FM
+    from top.tq_106 import fx_model as FM
 
 
 def clamp_bits(m, x, bits):

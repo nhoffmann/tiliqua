@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: CERN-OHL-S-2.0
 """
-Juno-style 6-voice MIDI synth (Juno port of the upstream polysyn example, work in progress).
+TQ-106: Juno-style 6-voice polysynth (built on the upstream polysyn example).
 
     .. code-block:: text
 
@@ -179,7 +179,7 @@ from tiliqua.build.types import BitstreamHelp
 from tiliqua.dsp import ASQ
 from tiliqua.tiliqua_soc import TiliquaSoc
 
-# top.py is run as a script (pdm run juno), so import the sibling module directly.
+# top.py is run as a script (pdm run tq-106), so import the sibling module directly.
 from juno_voice import MultiADSR, PitchToInc
 from juno_core import JunoCore
 from juno_tracker import JunoVoiceState, JunoVoiceTracker
@@ -735,7 +735,7 @@ class JunoSoc(TiliquaSoc):
 
     # Stored in manifest and used by bootloader for brief summary of each bitstream.
     bitstream_help = BitstreamHelp(
-        brief="Juno-style 6-voice MIDI synth (WIP)",
+        brief="TQ-106: Juno-style 6-voice polysynth",
         io_left=['cv: pitch', 'cv: cutoff', 'cv', 'cv', 'cv: lfo', 'cv: env', 'out L', 'out R'],
         io_right=['navigate menu', 'MIDI host', 'video out', '', '', 'TRS MIDI in']
     )
@@ -755,7 +755,7 @@ class JunoSoc(TiliquaSoc):
         self.add_rust_constant(
             f"pub const N_VOICES: usize = {JunoSynth.N_VOICES};\n")
 
-        # Simulation only (`juno sim`, harness sim_juno.cpp): TRS MIDI serial line
+        # Simulation only (`tq-106 sim`, harness sim_juno.cpp): TRS MIDI serial line
         # driven by the harness, and a tap of the synth's 4-channel output stream
         # (the exact samples handed to the codec, before DAC calibration).
         self.sim_midi_rx    = Signal(init=1)
@@ -865,7 +865,7 @@ def with_fw_features(features):
     objcopy`` without features; this wraps its subprocess call at runtime and
     adds ``--features``. Use via the environment, e.g.::
 
-        JUNO_FW_FEATURES=stack_watch pdm run juno build --hw r5 --name juno_sw --fw-only
+        TQ106_FW_FEATURES=stack_watch pdm run tq-106 build --hw r5 --name tq-106-sw --fw-only
     """
     import tiliqua.tiliqua_soc as soc
     real_check_call = soc.subprocess.check_call
@@ -889,12 +889,12 @@ def juno_sim_ports(fragment):
     return ports
 
 
-SIM_HARNESS = "src/top/juno/sim_juno.cpp"
+SIM_HARNESS = "src/top/tq_106/sim_juno.cpp"
 
 
 if __name__ == "__main__":
     this_path = os.path.dirname(os.path.realpath(__file__))
-    if os.environ.get("JUNO_FW_FEATURES"):
-        with_fw_features(os.environ["JUNO_FW_FEATURES"])
+    if os.environ.get("TQ106_FW_FEATURES"):
+        with_fw_features(os.environ["TQ106_FW_FEATURES"])
     top_level_cli(JunoSoc, path=this_path, archiver_callback=archiver_callback,
                   sim_ports=juno_sim_ports, sim_harness=SIM_HARNESS)

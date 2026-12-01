@@ -533,7 +533,7 @@ fn main() -> ! {
     );
     crate::handlers::logger_init(serial);
 
-    info!("Hello from Tiliqua JUNO!");
+    info!("Hello from TQ-106!");
 
     let bootinfo = init_bootinfo();
     let modeline = bootinfo.modeline.clone().maybe_override_fixed(

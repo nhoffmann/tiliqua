@@ -135,10 +135,10 @@ where D: DrawTarget<Color = HI8> {
         draw_digit(d, b[g + 1], cx - 34, y, hue)?;
         draw_digit(d, b[g + 2], cx + 4, y, hue)?;
         let group = match (j106, b[g] == b'A') {
-            (true, true) => "JUNO-106  A",
-            (true, false) => "JUNO-106  B",
-            (false, true) => "JUNO-60  A",
-            (false, false) => "JUNO-60  B",
+            (true, true) => "106  A",
+            (true, false) => "106  B",
+            (false, true) => "60  A",
+            (false, false) => "60  B",
         };
         Text::with_alignment(group, Point::new(cx + 40, y + 18), small, Alignment::Left).draw(d)?;
         let mut line: heapless::String<40> = heapless::String::new();

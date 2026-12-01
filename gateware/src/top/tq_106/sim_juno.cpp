@@ -1,4 +1,4 @@
-// juno full-SoC simulation harness (`pdm run juno sim`, driven by sim_hw.py).
+// juno full-SoC simulation harness (`pdm run tq-106 sim`, driven by sim_hw.py).
 //
 // Based on the upstream src/tb_cpp/sim_soc.cpp (left unchanged), plus:
 //
@@ -15,7 +15,7 @@
 //   JUNO_START_DELAY_MS  start mark = firmware boot message + this delay (default 300).
 //   JUNO_NO_VIDEO    if set: don't write BMP frames (faster, less disk).
 //
-// The start mark is the firmware's `Hello from Tiliqua JUNO!` UART line plus the
+// The start mark is the firmware's `Hello from TQ-106!` UART line plus the
 // delay, so options are applied before the first MIDI byte, as on hardware.
 
 #include <algorithm>
@@ -192,7 +192,7 @@ int main(int argc, char** argv) {
                     putchar(c);
                     if (c == '\n') {
                         if (!started && scripted &&
-                            uart_line.find("Hello from Tiliqua JUNO") != std::string::npos) {
+                            uart_line.find("Hello from TQ-106") != std::string::npos) {
                             started = true;
                             t_start_ns = timestamp_ns + start_delay_ns;
                             sim_time = (t_start_ns + duration_ns) * 1000;

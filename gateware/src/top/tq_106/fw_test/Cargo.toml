@@ -1,7 +1,7 @@
 # Host-side tests for juno firmware modules that don't touch the hardware
 # (fw/ is pinned to the riscv target). Run: cargo test (in this directory).
 [package]
-name = "juno-fw-test"
+name = "tq-106-fw-test"
 version = "0.1.0"
 edition = "2021"
 publish = false

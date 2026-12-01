@@ -11,7 +11,7 @@ same audio (up to the analog path).
 
 Usage (from ``gateware/``)::
 
-    pdm run python -m top.juno.sim_midi --midi events.txt --duration 2000 --out out.wav [--reuse]
+    pdm run python -m top.tq_106.sim_midi --midi events.txt --duration 2000 --out out.wav [--reuse]
 
 ``events.txt``: one event per line, ``<ms> <byte> [<byte> ...]``, times relative to
 the start mark (firmware boot message + 300 ms). Speed: roughly 60x slower than
@@ -30,7 +30,7 @@ MODELINE = "640x480p59.94"     # smallest standard mode: fewest DVI clock edges 
 
 
 def build(modeline=MODELINE):
-    from top.juno.sim_ui import build_sim
+    from top.tq_106.sim_ui import build_sim
     return build_sim(modeline, None)
 
 

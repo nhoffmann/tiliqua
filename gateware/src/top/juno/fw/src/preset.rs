@@ -10,7 +10,7 @@
 //!   window behind the upstream system part (`split_window`), so wiping the system
 //!   settings keeps the presets. Keys: slot 0..63, `KEY_EDIT` = edit buffer.
 //! - **Factory groups** (`factory.rs`): Juno-106 A11..B88, read-only, built into
-//!   the firmware; see the location layout below.
+//!   the firmware, and Juno-60 A11..B78; see the location layout below.
 //! - **Edit buffer**: current patch + active location, saved automatically
 //!   `AUTOSAVE_MS` after the last edit and restored at boot.
 //! - **Control** (`PresetCtl`): load on group / bank / patch change, two-press
@@ -34,8 +34,8 @@ const ENTRY_MAX: usize = 16;
 pub const SYSTEM_SIZE: u32 = 0x2000;
 
 pub const KEY_EDIT: u32 = 0x100;
-const STATE_LEN: usize = 6;
-const NO_SLOT: u8 = 0xFF;
+const STATE_LEN: usize = 7;
+const NO_SLOT: Loc = 0xFFFF;
 
 /// Write stays armed this long (or until leaving the PRESET page).
 pub const ARM_TIMEOUT_MS: u32 = 15_000;
@@ -189,44 +189,78 @@ pub fn patch_hash(o: &Opts) -> u32 {
 
 // --- locations ------------------------------------------------------------
 //
-// A location is `group * 64 + bank * 8 + patch` (u8):
+// A location is `group * 64 + bank * 8 + patch` (`Loc`):
 //   0..63    USER A1..H8 (flash, store key = location)
 //   64..127  Juno-106 group A, A11..A88 (factory, read-only)
 //   128..191 Juno-106 group B, B11..B88
-// `NO_SLOT` (0xFF) is never a valid location.
+//   192..255 Juno-60 bank A, A11..A78 (banks 1-7; bank 8 is invalid)
+//   256..319 Juno-60 bank B, B11..B78
+// `NO_SLOT` (0xFFFF) is never a valid location.
 
-pub const GROUP_SIZE: u8 = 64;
-pub const USER_SLOTS: u8 = GROUP_SIZE;
-pub const N_LOCATIONS: u8 = 3 * GROUP_SIZE;
+pub type Loc = u16;
 
-pub fn is_valid(loc: u8) -> bool {
-    loc < N_LOCATIONS
-}
-
-/// USER locations are the writable ones (flash).
-pub fn is_user(loc: u8) -> bool {
-    loc < USER_SLOTS
-}
+pub const GROUP_SIZE: Loc = 64;
+pub const USER_SLOTS: Loc = GROUP_SIZE;
+pub const N_LOCATIONS: Loc = 5 * GROUP_SIZE;
+const J106_START: Loc = GROUP_SIZE;
+const J60_START: Loc = 3 * GROUP_SIZE;
+/// Juno-60 banks per group (56 patches).
+const J60_BANKS: Loc = 7;
 
 /// The factory patch at `loc` (`None` for USER / invalid locations).
-pub fn factory(loc: u8) -> Option<&'static crate::factory::Patch> {
+pub fn factory(loc: Loc) -> Option<&'static crate::factory::Patch> {
     match loc {
-        GROUP_SIZE..N_LOCATIONS => crate::factory::J106.get((loc - GROUP_SIZE) as usize),
+        J106_START..J60_START => crate::factory::J106.get((loc - J106_START) as usize),
+        J60_START..N_LOCATIONS => {
+            let (g, i) = ((loc - J60_START) / GROUP_SIZE, (loc - J60_START) % GROUP_SIZE);
+            if i / 8 >= J60_BANKS {
+                return None;
+            }
+            crate::factory::J60.get((g * J60_BANKS * 8 + i) as usize)
+        }
         _ => None,
     }
 }
 
+pub fn is_valid(loc: Loc) -> bool {
+    is_user(loc) || factory(loc).is_some()
+}
+
+/// USER locations are the writable ones (flash).
+pub fn is_user(loc: Loc) -> bool {
+    loc < USER_SLOTS
+}
+
+/// The nearest valid location: Juno-60 bank 8 (not present) -> bank 7.
+pub fn valid_location(loc: Loc) -> Loc {
+    if is_valid(loc) || loc >= N_LOCATIONS { loc } else { loc - 8 }
+}
+
+/// MIDI bank select (CC 0) + program change -> location:
+/// 0 = USER, program 0-63 -> A1..H8; 1 = Juno-106, 0-127 -> A11..B88;
+/// 2 = Juno-60, 0-111 -> A11..B78 (bank A then bank B, 56 each).
+pub fn program_location(bank: u8, program: u8) -> Option<Loc> {
+    let p = Loc::from(program);
+    let loc = match bank {
+        0 if p < USER_SLOTS => p,
+        1 => J106_START + p,
+        2 if p < 2 * J60_BANKS * 8 => J60_START + p / (J60_BANKS * 8) * GROUP_SIZE + p % (J60_BANKS * 8),
+        _ => return None,
+    };
+    is_valid(loc).then_some(loc)
+}
+
 /// Patch name of `loc` ("" for USER locations).
-pub fn patch_name(loc: u8) -> &'static str {
+pub fn patch_name(loc: Loc) -> &'static str {
     factory(loc).map(|p| p.name).unwrap_or("")
 }
 
-pub fn selected_slot(o: &Opts) -> u8 {
-    (o.preset.group.value as u8) * GROUP_SIZE
-        + (o.preset.bank.value as u8) * 8 + o.preset.patch.value as u8
+pub fn selected_slot(o: &Opts) -> Loc {
+    (o.preset.group.value as Loc) * GROUP_SIZE
+        + (o.preset.bank.value as Loc) * 8 + o.preset.patch.value as Loc
 }
 
-pub fn set_location(o: &mut Opts, loc: u8) {
+pub fn set_location(o: &mut Opts, loc: Loc) {
     if !is_valid(loc) {
         return;
     }
@@ -242,43 +276,53 @@ pub fn set_location(o: &mut Opts, loc: u8) {
 }
 
 /// The USER location with the same bank / patch as `loc`.
-pub fn user_location(loc: u8) -> u8 {
+pub fn user_location(loc: Loc) -> Loc {
     loc % GROUP_SIZE
 }
 
-/// Display name: USER `A1`..`H8`, Juno-106 `106 A11`..`106 B88`.
-pub fn slot_name(loc: u8) -> String<8> {
+/// Display name: USER `A1`..`H8`, Juno-106 `106 A11`..`106 B88`, Juno-60
+/// `60 A11`..`60 B78`.
+pub fn slot_name(loc: Loc) -> String<8> {
     let mut s = String::new();
     let (bank, patch) = (loc % GROUP_SIZE / 8, loc % 8 + 1);
+    let group = loc / GROUP_SIZE;
     if is_user(loc) {
-        write!(&mut s, "{}{}", (b'A' + bank) as char, patch).ok();
+        write!(&mut s, "{}{}", (b'A' + bank as u8) as char, patch).ok();
     } else {
-        let g = if loc < 2 * GROUP_SIZE { 'A' } else { 'B' };
-        write!(&mut s, "106 {}{}{}", g, bank + 1, patch).ok();
+        let model = if loc < J60_START { 106 } else { 60 };
+        let g = if group % 2 == 1 { 'A' } else { 'B' };
+        write!(&mut s, "{} {}{}{}", model, g, bank + 1, patch).ok();
     }
     s
 }
 
 // --- edit buffer record ---------------------------------------------------
 
-/// Edit buffer record: `[1, active slot (0xFF = none), loaded hash u32 LE]` + patch record.
-pub fn encode_edit(o: &Opts, active: Option<u8>, snap: u32, buf: &mut [u8]) -> Option<usize> {
+/// Edit buffer record: `[2, active location u16 LE (0xFFFF = none), loaded hash
+/// u32 LE]` + patch record. Format 1 (u8 location, 0xFF = none) is still read.
+pub fn encode_edit(o: &Opts, active: Option<Loc>, snap: u32, buf: &mut [u8]) -> Option<usize> {
     if buf.len() < STATE_LEN {
         return None;
     }
-    buf[0] = 1;
-    buf[1] = active.unwrap_or(NO_SLOT);
-    buf[2..STATE_LEN].copy_from_slice(&snap.to_le_bytes());
+    buf[0] = 2;
+    buf[1..3].copy_from_slice(&active.unwrap_or(NO_SLOT).to_le_bytes());
+    buf[3..STATE_LEN].copy_from_slice(&snap.to_le_bytes());
     encode(o, &mut buf[STATE_LEN..]).map(|n| STATE_LEN + n)
 }
 
 /// Restore the edit buffer into `o`. Returns `(active, loaded hash)`.
-pub fn decode_edit(o: &mut Opts, rec: &[u8]) -> Option<(Option<u8>, u32)> {
-    if rec.len() < STATE_LEN || rec[0] != 1 || !decode(o, &rec[STATE_LEN..]) {
+pub fn decode_edit(o: &mut Opts, rec: &[u8]) -> Option<(Option<Loc>, u32)> {
+    let (loc, state) = match rec.first() {
+        Some(1) if rec.len() >= 6 => (if rec[1] == 0xFF { NO_SLOT } else { Loc::from(rec[1]) }, 6),
+        Some(2) if rec.len() >= STATE_LEN => (Loc::from_le_bytes([rec[1], rec[2]]), STATE_LEN),
+        _ => return None,
+    };
+    if !decode(o, &rec[state..]) {
         return None;
     }
-    let active = if is_valid(rec[1]) { Some(rec[1]) } else { None };
-    Some((active, u32::from_le_bytes([rec[2], rec[3], rec[4], rec[5]])))
+    let active = if is_valid(loc) { Some(loc) } else { None };
+    let h = &rec[state - 4..state];
+    Some((active, u32::from_le_bytes([h[0], h[1], h[2], h[3]])))
 }
 
 // --- control --------------------------------------------------------------
@@ -287,35 +331,35 @@ pub fn decode_edit(o: &mut Opts, rec: &[u8]) -> Option<(Option<u8>, u32)> {
 pub enum Action {
     None,
     /// Load this slot (empty slot: default sound).
-    Load(u8),
+    Load(Loc),
     /// Store the current sound to this slot.
-    Write(u8),
+    Write(Loc),
     /// Load the default sound, no active location.
     Init,
     /// Select this location without loading it: a cancelled write shows the
     /// active location again; arming a write on a factory patch moves the
     /// target to the USER slot with the same bank / patch.
-    Show(u8),
+    Show(Loc),
 }
 
 pub struct PresetCtl {
     /// Location of the loaded / written sound, `None` after init.
-    pub active: Option<u8>,
+    pub active: Option<Loc>,
     /// The active slot was empty when loaded.
     pub empty: bool,
     /// Hash of the sound when loaded / written (edited marker).
     snap: u32,
     armed_at: Option<u32>,
-    last_sel: u8,
+    last_sel: Loc,
     // edit buffer autosave
-    saved: (u32, Option<u8>, u32),
+    saved: (u32, Option<Loc>, u32),
     last_hash: u32,
     changed_at: u32,
 }
 
 impl PresetCtl {
     /// `sel`: the location shown at boot, `hash`: the restored sound.
-    pub fn new(sel: u8, active: Option<u8>, snap: u32, hash: u32) -> Self {
+    pub fn new(sel: Loc, active: Option<Loc>, snap: u32, hash: u32) -> Self {
         Self {
             active, empty: false, snap, armed_at: None, last_sel: sel,
             saved: (hash, active, snap), last_hash: hash, changed_at: 0,
@@ -328,7 +372,7 @@ impl PresetCtl {
 
     /// One main-loop step. `sel`: selected location, `force`: program change
     /// (loads even while write is armed).
-    pub fn step(&mut self, now: u32, sel: u8, on_page: bool, write: bool, init: bool,
+    pub fn step(&mut self, now: u32, sel: Loc, on_page: bool, write: bool, init: bool,
                 force: bool) -> Action {
         if init {
             self.armed_at = None;
@@ -380,7 +424,7 @@ impl PresetCtl {
     }
 
     /// A sound was loaded / written / initialised (`hash` = its patch hash).
-    pub fn loaded(&mut self, active: Option<u8>, hash: u32, empty: bool) {
+    pub fn loaded(&mut self, active: Option<Loc>, hash: u32, empty: bool) {
         self.active = active;
         self.snap = hash;
         self.empty = empty;
@@ -394,7 +438,7 @@ impl PresetCtl {
         self.snap
     }
 
-    pub fn status(&self, sel: u8, hash: u32) -> OptionString {
+    pub fn status(&self, sel: Loc, hash: u32) -> OptionString {
         let mut s = OptionString::new();
         if self.armed() {
             if is_user(sel) {

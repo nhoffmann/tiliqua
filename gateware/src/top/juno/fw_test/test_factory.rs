@@ -19,6 +19,21 @@ fn table_is_complete() {
 }
 
 #[test]
+fn juno60_table() {
+    assert_eq!(J60.len(), 112);
+    assert_eq!(J60[0].name, "Strings 1");
+    assert_eq!(J60[56].name, "Low Strings");
+    assert!(J60.iter().all(|p| !p.name.is_empty() && p.data.iter().all(|&b| b < 128)));
+    // Strings 1 (bank A 11): 8', saw, chorus II, gate off (ENV), HPF flat
+    let mut o = Opts::default();
+    apply_j106(&mut o, &J60[0].data);
+    assert_eq!(o.dco.range.value, DcoRange::Ft8);
+    assert_eq!((o.dco.saw.value, o.dco.pulse.value), (Switch::On, Switch::Off));
+    assert_eq!(o.adsr.vca_mode.value, VcaMode::Env);
+    assert_eq!(o.vcf.hpf.value, HpfMode::Flat);
+}
+
+#[test]
 fn brass_a11_converts_slider_by_slider() {
     // A11 Brass: 14 31 00 66 00 23 0D 3A 00 56 6C 03 31 2D 20 00 51 11
     let mut o = Opts::default();

@@ -114,27 +114,35 @@ where D: DrawTarget<Color = HI8> {
 /// Patch display centred on `cx`, from the preset status:
 /// - USER slot (`A3`): the slot in the digits, the rest of the status (`*`,
 ///   `empty`, `write A3?`) as small text to the right;
-/// - factory patch (`106 A11`): bank and patch number in the digits (like the
-///   Juno-106 display), group and patch `name` to the right;
+/// - factory patch (`106 A11`, `60 A11`): bank and patch number in the digits
+///   (like the Juno display), model, group and patch `name` to the right;
 /// - no location (`init`): `--`.
 pub fn draw_patch<D>(d: &mut D, status: &str, name: &str, cx: i32, y: i32, hue: u8)
     -> Result<(), D::Error>
 where D: DrawTarget<Color = HI8> {
     let b = status.as_bytes();
     let digit = |c: u8| (b'1'..=b'8').contains(&c);
-    let factory = (0..b.len().saturating_sub(6)).find(|&i| {
-        b[i..].starts_with(b"106 ") && (b[i + 4] == b'A' || b[i + 4] == b'B')
-            && digit(b[i + 5]) && digit(b[i + 6])
+    // "106 A11" / "60 A11": model, group letter, bank digit, patch digit
+    let factory = [&b"106 "[..], &b"60 "[..]].iter().find_map(|m| {
+        (0..b.len().saturating_sub(m.len() + 2)).find(|&i| {
+            b[i..].starts_with(m) && (b[i + m.len()] == b'A' || b[i + m.len()] == b'B')
+                && digit(b[i + m.len() + 1]) && digit(b[i + m.len() + 2])
+        }).map(|i| (i + m.len(), m.len() == 4))
     });
     let small = MonoTextStyle::new(&FONT_9X15, HI8::new(hue, 12));
-    if let Some(i) = factory {
-        draw_digit(d, b[i + 5], cx - 34, y, hue)?;
-        draw_digit(d, b[i + 6], cx + 4, y, hue)?;
-        let group = if b[i + 4] == b'A' { "JUNO-106  A" } else { "JUNO-106  B" };
+    if let Some((g, j106)) = factory {
+        draw_digit(d, b[g + 1], cx - 34, y, hue)?;
+        draw_digit(d, b[g + 2], cx + 4, y, hue)?;
+        let group = match (j106, b[g] == b'A') {
+            (true, true) => "JUNO-106  A",
+            (true, false) => "JUNO-106  B",
+            (false, true) => "JUNO-60  A",
+            (false, false) => "JUNO-60  B",
+        };
         Text::with_alignment(group, Point::new(cx + 40, y + 18), small, Alignment::Left).draw(d)?;
         let mut line: heapless::String<40> = heapless::String::new();
         let _ = line.push_str(name);
-        let _ = line.push_str(&status[i + 7..]);
+        let _ = line.push_str(&status[g + 3..]);
         Text::with_alignment(&line, Point::new(cx + 40, y + 40), small, Alignment::Left).draw(d)?;
         return Ok(());
     }
@@ -345,7 +353,7 @@ const CV_OUT: W = W::Leds(&["off", "lfo", "env", "gate", "pitch"]);
 const NUM_KEYS: &[&str] = &["1", "2", "3", "4", "5", "6", "7", "8"];
 const LETTER_KEYS: &[&str] = &["A", "B", "C", "D", "E", "F", "G", "H"];
 const PRESET_ROWS: &[Row] = &[
-    ("GROUP", &[(0, W::Leds(&["user", "106 A", "106 B"]))]),
+    ("GROUP", &[(0, W::Leds(&["user", "106 A", "106 B", "60 A", "60 B"]))]),
     ("BANK", &[(1, W::BankKeys)]),
     ("PATCH", &[(2, W::Keys(NUM_KEYS))]),
     ("STATUS", &[(3, W::Window(120))]),

@@ -181,7 +181,8 @@ impl MidiChannel {
 }
 
 // Preset group (preset.rs locations): USER (flash, A1..H8) or a read-only
-// factory group (factory.rs): Juno-106 group A / B (A11..A88 / B11..B88).
+// factory group (factory.rs): Juno-106 group A / B (A11..A88 / B11..B88),
+// Juno-60 bank A / B (A11..A78 / B11..B78).
 #[repr(u8)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
 pub enum Group {
@@ -189,6 +190,8 @@ pub enum Group {
     #[strum(serialize = "user")] User = 0,
     #[strum(serialize = "106-a")] J106A = 1,
     #[strum(serialize = "106-b")] J106B = 2,
+    #[strum(serialize = "60-a")] J60A = 3,
+    #[strum(serialize = "60-b")] J60B = 4,
 }
 
 // Preset location, Juno-style: bank x patch 1-8 (preset.rs). USER banks are

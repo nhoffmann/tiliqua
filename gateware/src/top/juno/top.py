@@ -89,9 +89,11 @@ can also be used to control most of these through CCs as follows:
         HELP    scroll         -  scroll help text up/down
 
         PRESET  group          -  user (A1..H8) / 106 A / 106 B (Juno-106 factory)
+                                   / 60 A / 60 B (Juno-60 factory, banks 1..7)
         PRESET  bank           -  A..H / 1..8 (selecting group / bank / patch loads it)
         PRESET  patch          -  1..8 (MIDI: CC 0 = 0, program 0-63 = A1..H8;
-                                   CC 0 = 1, program 0-127 = 106 A11..B88)
+                                   CC 0 = 1, program 0-127 = 106 A11..B88;
+                                   CC 0 = 2, program 0-111 = 60 A11..B78)
         PRESET  status         -  active preset, `*` = edited since load
         PRESET  write          -  press twice: store the sound to a user slot
                                    (pick the target in between)

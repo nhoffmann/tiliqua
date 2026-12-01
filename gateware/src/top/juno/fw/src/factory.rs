@@ -34,7 +34,7 @@ pub struct Patch {
     pub data: [u8; 18],
 }
 
-pub use crate::factory_data::J106;
+pub use crate::factory_data::{J106, J60};
 
 /// Slider 0..127 -> knob 0..32768.
 fn knob(v: u8) -> u16 {

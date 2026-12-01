@@ -127,7 +127,7 @@ pub enum Event {
     /// PRESET `write` press (first arms, second writes)
     Write,
     /// Select a slot (bank / patch knobs); loads it unless a write is armed
-    Slot(u8),
+    Slot(u16),
     Init,
     SaveOpts,
     WipeOpts,

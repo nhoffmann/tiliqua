@@ -155,16 +155,10 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
                     apply_cc_action(&mut app.ui.opts, &action);
                 }
             }
-            // Program change (loaded by the main loop), bank from CC 0:
-            // 0 = USER, PC 0-63 -> A1..H8; 1 = Juno-106, PC 0-127 -> A11..B88
+            // Program change (loaded by the main loop), bank from CC 0
+            // (preset::program_location: 0 USER, 1 Juno-106, 2 Juno-60)
             if let Ok(MidiMessage::ProgramChange(_, prog)) = MidiMessage::try_parse_slice(&bytes) {
-                let p: u8 = prog.into();
-                let loc = match app.bank_select {
-                    0 if p < preset::USER_SLOTS => Some(p),
-                    1 => Some(preset::GROUP_SIZE + p),
-                    _ => None,
-                };
-                if let Some(loc) = loc {
+                if let Some(loc) = preset::program_location(app.bank_select, prog.into()) {
                     preset::set_location(&mut app.ui.opts, loc);
                     app.program_change = true;
                 }
@@ -392,7 +386,8 @@ struct App {
     uptime_ms: u32,
     // MIDI program change received (bank / patch already set in the options)
     program_change: bool,
-    // MIDI bank select (CC 0) for the next program change: 0 USER, 1 Juno-106
+    // MIDI bank select (CC 0) for the next program change: 0 USER, 1 Juno-106,
+    // 2 Juno-60
     bank_select: u8,
     // raw MIDI words for the `serial-debug` dump, printed by the main loop
     midi_log: heapless::Deque<u32, 16>,
@@ -732,13 +727,21 @@ fn main() -> ! {
             // autosave. Flash IO happens here, never in the tick ISR.
             //
 
-            let sel = preset::selected_slot(&opts);
+            let mut sel = preset::selected_slot(&opts);
+            // Juno-60 groups have 7 banks: bank 8 snaps back to 7
+            if !preset::is_valid(sel) {
+                sel = preset::valid_location(sel);
+                critical_section::with(|cs| {
+                    preset::set_location(&mut app.borrow_ref_mut(cs).ui.opts, sel);
+                });
+                preset::set_location(&mut *opts, sel);
+            }
             let on_preset_page = opts.tracker.page.value == Page::Preset;
             #[cfg(feature = "sim_stack")]
             let on_preset_page = { let _ = on_preset_page; true };  // pages step on their own
             // Loads / init are applied in place (no `Opts` copies: data and both
             // stacks share 16 KiB block RAM), then mirrored into the local copy.
-            let apply = |ctl: &mut PresetCtl, rec: Option<&[u8]>, active: Option<u8>, opts: &mut Opts| -> bool {
+            let apply = |ctl: &mut PresetCtl, rec: Option<&[u8]>, active: Option<preset::Loc>, opts: &mut Opts| -> bool {
                 let ok = critical_section::with(|cs| {
                     let live = &mut app.borrow_ref_mut(cs).ui.opts;
                     let ok = rec.map(|r| preset::decode(live, r)).unwrap_or(false);

@@ -81,12 +81,12 @@ fn without_a_bank_only_user_locations_exist() {
 fn a_juno_106_only_bank_hides_the_juno_60_groups() {
     let only106 = leak(image(128, 0, |i| synthetic_record(128, i)));
     testbank::with(Some(only106), || {
-        assert!(is_valid(64) && is_valid(191));
-        assert!(!is_valid(192) && !is_valid(256));
-        assert_eq!(program_location(1, 127), Some(191));
+        assert!(is_valid(192) && is_valid(319));
+        assert!(!is_valid(64) && !is_valid(128));
+        assert_eq!(program_location(1, 127), Some(319));
         assert_eq!(program_location(2, 0), None);
-        assert_eq!(valid_location(192 + 9), 9);
-        assert_eq!(patch_name(64 + 1), "J106 1");
+        assert_eq!(valid_location(64 + 9), 9);
+        assert_eq!(patch_name(192 + 1), "J106 1");
     });
 }
 

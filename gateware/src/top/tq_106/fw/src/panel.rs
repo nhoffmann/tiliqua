@@ -354,7 +354,7 @@ const CV_OUT: W = W::Leds(&["off", "lfo", "env", "gate", "pitch"]);
 const NUM_KEYS: &[&str] = &["1", "2", "3", "4", "5", "6", "7", "8"];
 const LETTER_KEYS: &[&str] = &["A", "B", "C", "D", "E", "F", "G", "H"];
 const PRESET_ROWS: &[Row] = &[
-    ("GROUP", &[(0, W::Leds(&["user", "106 A", "106 B", "60 A", "60 B"]))]),
+    ("GROUP", &[(0, W::Leds(&["user", "60 A", "60 B", "106 A", "106 B"]))]),
     ("BANK", &[(1, W::BankKeys)]),
     ("PATCH", &[(2, W::Keys(NUM_KEYS))]),
     ("STATUS", &[(3, W::Window(120))]),

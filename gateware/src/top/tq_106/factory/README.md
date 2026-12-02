@@ -1,7 +1,7 @@
 # Factory bank
 
 TQ-106 can play the Roland Juno-106 and Juno-60 factory patches (PRESET page
-groups `106 A` / `106 B` / `60 A` / `60 B`, MIDI bank select 1 / 2). The firmware
+groups `60 A` / `60 B` / `106 A` / `106 B`, MIDI bank select 2 / 1). The firmware
 contains **no Roland data**: you make the bank yourself from recordings of
 Roland's factory data cassettes and write it to the module's flash. Without a
 bank only the USER group is available.

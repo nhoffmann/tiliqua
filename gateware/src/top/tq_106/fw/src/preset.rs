@@ -191,10 +191,10 @@ pub fn patch_hash(o: &Opts) -> u32 {
 //
 // A location is `group * 64 + bank * 8 + patch` (`Loc`):
 //   0..63    USER A1..H8 (flash, store key = location)
-//   64..127  Juno-106 group A, A11..A88 (factory, read-only)
-//   128..191 Juno-106 group B, B11..B88
-//   192..255 Juno-60 bank A, A11..A78 (banks 1-7; bank 8 is invalid)
-//   256..319 Juno-60 bank B, B11..B78
+//   64..127  Juno-60 bank A, A11..A78 (factory, read-only; banks 1-7, bank 8 is invalid)
+//   128..191 Juno-60 bank B, B11..B78
+//   192..255 Juno-106 group A, A11..A88
+//   256..319 Juno-106 group B, B11..B88
 // `NO_SLOT` (0xFFFF) is never a valid location.
 
 pub type Loc = u16;
@@ -202,8 +202,8 @@ pub type Loc = u16;
 pub const GROUP_SIZE: Loc = 64;
 pub const USER_SLOTS: Loc = GROUP_SIZE;
 pub const N_LOCATIONS: Loc = 5 * GROUP_SIZE;
-const J106_START: Loc = GROUP_SIZE;
-const J60_START: Loc = 3 * GROUP_SIZE;
+const J60_START: Loc = GROUP_SIZE;
+const J106_START: Loc = 3 * GROUP_SIZE;
 /// Juno-60 banks per group (56 patches).
 const J60_BANKS: Loc = 7;
 
@@ -212,8 +212,8 @@ const J60_BANKS: Loc = 7;
 pub fn factory(loc: Loc) -> Option<crate::factory::Patch> {
     let bank = crate::bank::get()?;
     match loc {
-        J106_START..J60_START => bank.j106((loc - J106_START) as usize),
-        J60_START..N_LOCATIONS => {
+        J106_START..N_LOCATIONS => bank.j106((loc - J106_START) as usize),
+        J60_START..J106_START => {
             let (g, i) = ((loc - J60_START) / GROUP_SIZE, (loc - J60_START) % GROUP_SIZE);
             if i / 8 >= J60_BANKS {
                 return None;
@@ -298,7 +298,7 @@ pub fn slot_name(loc: Loc) -> String<8> {
     if is_user(loc) {
         write!(&mut s, "{}{}", (b'A' + bank as u8) as char, patch).ok();
     } else {
-        let model = if loc < J60_START { 106 } else { 60 };
+        let model = if loc < J106_START { 60 } else { 106 };
         let g = if group % 2 == 1 { 'A' } else { 'B' };
         write!(&mut s, "{} {}{}{}", model, g, bank + 1, patch).ok();
     }

@@ -240,32 +240,32 @@ fn locations() {
         assert_eq!(slot_name(10).as_str(), "B3");
         assert_eq!(slot_name(31).as_str(), "D8");
         assert_eq!(slot_name(63).as_str(), "H8");
-        assert_eq!(slot_name(64).as_str(), "106 A11");
-        assert_eq!(slot_name(64 + 63).as_str(), "106 A88");
-        assert_eq!(slot_name(128 + 10).as_str(), "106 B23");
-        assert_eq!(slot_name(192).as_str(), "60 A11");
-        assert_eq!(slot_name(192 + 55).as_str(), "60 A78");
-        assert_eq!(slot_name(256 + 9).as_str(), "60 B22");
+        assert_eq!(slot_name(192).as_str(), "106 A11");
+        assert_eq!(slot_name(192 + 63).as_str(), "106 A88");
+        assert_eq!(slot_name(256 + 10).as_str(), "106 B23");
+        assert_eq!(slot_name(64).as_str(), "60 A11");
+        assert_eq!(slot_name(64 + 55).as_str(), "60 A78");
+        assert_eq!(slot_name(128 + 9).as_str(), "60 B22");
         set_location(&mut o, 18);
         assert_eq!(o.preset.group.value(), "user");
         assert_eq!(o.preset.bank.value(), "C");
         assert_eq!(o.preset.patch.value(), "3");
-        set_location(&mut o, 128 + 18);
+        set_location(&mut o, 256 + 18);
         assert_eq!(o.preset.group.value(), "106-b");
         // invalid locations leave the selection alone
         set_location(&mut o, NO_LOCATION_TEST);
-        assert_eq!(selected_slot(&o), 128 + 18);
+        assert_eq!(selected_slot(&o), 256 + 18);
         assert!(is_user(63) && !is_user(64));
-        assert!(factory(63).is_none() && factory(64).is_some() && factory(191).is_some());
-        assert!(factory(192).is_some() && factory(192 + 55).is_some() && factory(192 + 56).is_none());
-        assert!(factory(256 + 55).is_some() && factory(256 + 56).is_none() && !is_valid(N_LOCATIONS));
-        assert!(!is_valid(0xFF) && !is_valid(0xFFFF), "Juno-60 bank 8 / no location");
-        assert_eq!(valid_location(192 + 60), 192 + 52, "Juno-60 bank 8 -> bank 7");
-        assert_eq!(valid_location(64 + 60), 64 + 60);
-        assert_eq!(patch_name(192), "J60 0");
-        assert_eq!(patch_name(256 + 55), "J60 111");
-        assert_eq!(user_location(128 + 18), 18);
-        assert_eq!(patch_name(64), "J106 0");
+        assert!(factory(63).is_none() && factory(192).is_some() && factory(319).is_some());
+        assert!(factory(64).is_some() && factory(64 + 55).is_some() && factory(64 + 56).is_none());
+        assert!(factory(128 + 55).is_some() && factory(128 + 56).is_none() && !is_valid(N_LOCATIONS));
+        assert!(!is_valid(64 + 63) && !is_valid(128 + 63) && !is_valid(0xFFFF), "Juno-60 bank 8 / no location");
+        assert_eq!(valid_location(64 + 60), 64 + 52, "Juno-60 bank 8 -> bank 7");
+        assert_eq!(valid_location(192 + 60), 192 + 60);
+        assert_eq!(patch_name(64), "J60 0");
+        assert_eq!(patch_name(128 + 55), "J60 111");
+        assert_eq!(user_location(256 + 18), 18);
+        assert_eq!(patch_name(192), "J106 0");
         assert_eq!(patch_name(3), "");
     });
 }
@@ -407,8 +407,8 @@ fn autosave_after_the_last_edit() {
 
 // --- factory groups -----------------------------------------------------------
 
-const F_A11: Loc = 64;
-const F_B88: Loc = 191;
+const F_A11: Loc = 192;
+const F_B88: Loc = 319;
 
 #[test]
 fn factory_locations_load_but_are_never_written() {
@@ -458,12 +458,12 @@ fn program_change_locations() {
         assert_eq!(program_location(0, 0), Some(0));
         assert_eq!(program_location(0, 63), Some(63));
         assert_eq!(program_location(0, 64), None);
-        assert_eq!(program_location(1, 0), Some(64));
-        assert_eq!(program_location(1, 127), Some(191));
-        assert_eq!(program_location(2, 0), Some(192));
-        assert_eq!(program_location(2, 55), Some(192 + 55));      // A78
-        assert_eq!(program_location(2, 56), Some(256));           // B11
-        assert_eq!(program_location(2, 111), Some(256 + 55));     // B78
+        assert_eq!(program_location(1, 0), Some(192));
+        assert_eq!(program_location(1, 127), Some(319));
+        assert_eq!(program_location(2, 0), Some(64));
+        assert_eq!(program_location(2, 55), Some(64 + 55));      // A78
+        assert_eq!(program_location(2, 56), Some(128));           // B11
+        assert_eq!(program_location(2, 111), Some(128 + 55));     // B78
         assert_eq!(program_location(2, 112), None);
         assert_eq!(program_location(3, 0), None);
         for p in 0..112 {

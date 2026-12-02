@@ -88,8 +88,8 @@ can also be used to control most of these through CCs as follows:
         ────    ─────────     ──  ───────────
         HELP    scroll         -  scroll help text up/down
 
-        PRESET  group          -  user (A1..H8) / 106 A / 106 B (Juno-106 factory)
-                                   / 60 A / 60 B (Juno-60 factory, banks 1..7)
+        PRESET  group          -  user (A1..H8) / 60 A / 60 B (Juno-60 factory,
+                                   banks 1..7) / 106 A / 106 B (Juno-106 factory)
                                    factory groups need the factory bank (made
                                    from Roland's tapes, factory/README.md)
         PRESET  bank           -  A..H / 1..8 (selecting group / bank / patch loads it)

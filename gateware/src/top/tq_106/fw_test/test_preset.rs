@@ -8,6 +8,7 @@ use opts::{OptionPage, Options, OptionTrait};
 
 use crate::options::*;
 use crate::preset::*;
+use crate::testbank;
 
 // --- RAM NOR flash ----------------------------------------------------------
 
@@ -207,62 +208,66 @@ fn bad_records_load_the_default_sound() {
 
 #[test]
 fn edit_buffer_round_trip() {
-    let src = edited(5);
-    let mut buf = [0u8; BLOB_MAX + 8];
-    let n = encode_edit(&src, Some(19), 0xdead_beef, &mut buf).unwrap();
-    let mut dst = Opts::default();
-    assert_eq!(decode_edit(&mut dst, &buf[..n]), Some((Some(19), 0xdead_beef)));
-    assert_eq!(values(&dst), values(&src));
+    testbank::with(Some(testbank::synthetic()), || {
+        let src = edited(5);
+        let mut buf = [0u8; BLOB_MAX + 8];
+        let n = encode_edit(&src, Some(19), 0xdead_beef, &mut buf).unwrap();
+        let mut dst = Opts::default();
+        assert_eq!(decode_edit(&mut dst, &buf[..n]), Some((Some(19), 0xdead_beef)));
+        assert_eq!(values(&dst), values(&src));
 
-    let n = encode_edit(&src, None, 7, &mut buf).unwrap();
-    assert_eq!(decode_edit(&mut Opts::default(), &buf[..n]), Some((None, 7)));
+        let n = encode_edit(&src, None, 7, &mut buf).unwrap();
+        assert_eq!(decode_edit(&mut Opts::default(), &buf[..n]), Some((None, 7)));
+    });
 }
 
 #[test]
 fn locations() {
-    let mut o = Opts::default();
-    assert_eq!(selected_slot(&o), 0);
-    let mut n_valid = 0;
-    for loc in 0..N_LOCATIONS {
-        if !is_valid(loc) {
-            continue;
+    testbank::with(Some(testbank::synthetic()), || {
+        let mut o = Opts::default();
+        assert_eq!(selected_slot(&o), 0);
+        let mut n_valid = 0;
+        for loc in 0..N_LOCATIONS {
+            if !is_valid(loc) {
+                continue;
+            }
+            n_valid += 1;
+            set_location(&mut o, loc);
+            assert_eq!(selected_slot(&o), loc);
         }
-        n_valid += 1;
-        set_location(&mut o, loc);
-        assert_eq!(selected_slot(&o), loc);
-    }
-    assert_eq!(n_valid, 64 + 128 + 112, "user + Juno-106 + Juno-60");
-    assert_eq!(slot_name(0).as_str(), "A1");
-    assert_eq!(slot_name(10).as_str(), "B3");
-    assert_eq!(slot_name(31).as_str(), "D8");
-    assert_eq!(slot_name(63).as_str(), "H8");
-    assert_eq!(slot_name(64).as_str(), "106 A11");
-    assert_eq!(slot_name(64 + 63).as_str(), "106 A88");
-    assert_eq!(slot_name(128 + 10).as_str(), "106 B23");
-    assert_eq!(slot_name(192).as_str(), "60 A11");
-    assert_eq!(slot_name(192 + 55).as_str(), "60 A78");
-    assert_eq!(slot_name(256 + 9).as_str(), "60 B22");
-    set_location(&mut o, 18);
-    assert_eq!(o.preset.group.value(), "user");
-    assert_eq!(o.preset.bank.value(), "C");
-    assert_eq!(o.preset.patch.value(), "3");
-    set_location(&mut o, 128 + 18);
-    assert_eq!(o.preset.group.value(), "106-b");
-    // invalid locations leave the selection alone
-    set_location(&mut o, NO_LOCATION_TEST);
-    assert_eq!(selected_slot(&o), 128 + 18);
-    assert!(is_user(63) && !is_user(64));
-    assert!(factory(63).is_none() && factory(64).is_some() && factory(191).is_some());
-    assert!(factory(192).is_some() && factory(192 + 55).is_some() && factory(192 + 56).is_none());
-    assert!(factory(256 + 55).is_some() && factory(256 + 56).is_none() && !is_valid(N_LOCATIONS));
-    assert!(!is_valid(0xFF) && !is_valid(0xFFFF), "Juno-60 bank 8 / no location");
-    assert_eq!(valid_location(192 + 60), 192 + 52, "Juno-60 bank 8 -> bank 7");
-    assert_eq!(valid_location(64 + 60), 64 + 60);
-    assert_eq!(patch_name(192), "Strings 1");
-    assert_eq!(patch_name(256 + 55), "The Surge");
-    assert_eq!(user_location(128 + 18), 18);
-    assert_eq!(patch_name(64), "Brass");
-    assert_eq!(patch_name(3), "");
+        assert_eq!(n_valid, 64 + 128 + 112, "user + Juno-106 + Juno-60");
+        assert_eq!(slot_name(0).as_str(), "A1");
+        assert_eq!(slot_name(10).as_str(), "B3");
+        assert_eq!(slot_name(31).as_str(), "D8");
+        assert_eq!(slot_name(63).as_str(), "H8");
+        assert_eq!(slot_name(64).as_str(), "106 A11");
+        assert_eq!(slot_name(64 + 63).as_str(), "106 A88");
+        assert_eq!(slot_name(128 + 10).as_str(), "106 B23");
+        assert_eq!(slot_name(192).as_str(), "60 A11");
+        assert_eq!(slot_name(192 + 55).as_str(), "60 A78");
+        assert_eq!(slot_name(256 + 9).as_str(), "60 B22");
+        set_location(&mut o, 18);
+        assert_eq!(o.preset.group.value(), "user");
+        assert_eq!(o.preset.bank.value(), "C");
+        assert_eq!(o.preset.patch.value(), "3");
+        set_location(&mut o, 128 + 18);
+        assert_eq!(o.preset.group.value(), "106-b");
+        // invalid locations leave the selection alone
+        set_location(&mut o, NO_LOCATION_TEST);
+        assert_eq!(selected_slot(&o), 128 + 18);
+        assert!(is_user(63) && !is_user(64));
+        assert!(factory(63).is_none() && factory(64).is_some() && factory(191).is_some());
+        assert!(factory(192).is_some() && factory(192 + 55).is_some() && factory(192 + 56).is_none());
+        assert!(factory(256 + 55).is_some() && factory(256 + 56).is_none() && !is_valid(N_LOCATIONS));
+        assert!(!is_valid(0xFF) && !is_valid(0xFFFF), "Juno-60 bank 8 / no location");
+        assert_eq!(valid_location(192 + 60), 192 + 52, "Juno-60 bank 8 -> bank 7");
+        assert_eq!(valid_location(64 + 60), 64 + 60);
+        assert_eq!(patch_name(192), "J60 0");
+        assert_eq!(patch_name(256 + 55), "J60 111");
+        assert_eq!(user_location(128 + 18), 18);
+        assert_eq!(patch_name(64), "J106 0");
+        assert_eq!(patch_name(3), "");
+    });
 }
 
 #[test]
@@ -407,71 +412,81 @@ const F_B88: Loc = 191;
 
 #[test]
 fn factory_locations_load_but_are_never_written() {
-    let mut c = PresetCtl::new(A1, Some(A1), 100, 100);
-    assert_eq!(c.step(0, F_A11, true, false, false, false), Action::Load(F_A11));
-    c.loaded(Some(F_A11), 200, false);
-    assert_eq!(c.status(F_A11, 200).as_str(), "106 A11");
-    assert_eq!(c.status(F_A11, 201).as_str(), "106 A11*");
-    // arming on a factory patch moves the target to USER A1 (same bank / patch)
-    assert_eq!(c.step(10, F_A11, true, true, false, false), Action::Show(A1));
-    assert!(c.armed());
-    assert_eq!(c.step(20, A1, true, false, false, false), Action::None, "no load while armed");
-    assert_eq!(c.status(A1, 201).as_str(), "write A1?");
-    // picking a factory group again while armed: write refused, stays armed
-    assert_eq!(c.status(F_B88, 201).as_str(), "write: USER?");
-    assert_eq!(c.step(30, F_B88, true, true, false, false), Action::None);
-    assert!(c.armed());
-    assert_eq!(c.step(40, C5, true, true, false, false), Action::Write(C5));
-    assert!(!c.armed());
+    testbank::with(Some(testbank::synthetic()), || {
+        let mut c = PresetCtl::new(A1, Some(A1), 100, 100);
+        assert_eq!(c.step(0, F_A11, true, false, false, false), Action::Load(F_A11));
+        c.loaded(Some(F_A11), 200, false);
+        assert_eq!(c.status(F_A11, 200).as_str(), "106 A11");
+        assert_eq!(c.status(F_A11, 201).as_str(), "106 A11*");
+        // arming on a factory patch moves the target to USER A1 (same bank / patch)
+        assert_eq!(c.step(10, F_A11, true, true, false, false), Action::Show(A1));
+        assert!(c.armed());
+        assert_eq!(c.step(20, A1, true, false, false, false), Action::None, "no load while armed");
+        assert_eq!(c.status(A1, 201).as_str(), "write A1?");
+        // picking a factory group again while armed: write refused, stays armed
+        assert_eq!(c.status(F_B88, 201).as_str(), "write: USER?");
+        assert_eq!(c.step(30, F_B88, true, true, false, false), Action::None);
+        assert!(c.armed());
+        assert_eq!(c.step(40, C5, true, true, false, false), Action::Write(C5));
+        assert!(!c.armed());
+    });
 }
 
 #[test]
 fn cancelled_write_returns_to_the_factory_patch() {
-    let mut c = PresetCtl::new(F_A11, Some(F_A11), 100, 100);
-    assert_eq!(c.step(0, F_A11, true, true, false, false), Action::Show(A1));
-    assert_eq!(c.step(ARM_TIMEOUT_MS + 1, A1, true, false, false, false), Action::Show(F_A11));
-    assert_eq!(c.step(ARM_TIMEOUT_MS + 5, F_A11, true, false, false, false), Action::None);
+    testbank::with(Some(testbank::synthetic()), || {
+        let mut c = PresetCtl::new(F_A11, Some(F_A11), 100, 100);
+        assert_eq!(c.step(0, F_A11, true, true, false, false), Action::Show(A1));
+        assert_eq!(c.step(ARM_TIMEOUT_MS + 1, A1, true, false, false, false), Action::Show(F_A11));
+        assert_eq!(c.step(ARM_TIMEOUT_MS + 5, F_A11, true, false, false, false), Action::None);
+    });
 }
 
 #[test]
 fn edit_buffer_keeps_a_factory_location() {
-    let o = Opts::default();
-    let mut buf = [0u8; BLOB_MAX + 8];
-    let n = encode_edit(&o, Some(F_B88), 9, &mut buf).unwrap();
-    assert_eq!(decode_edit(&mut Opts::default(), &buf[..n]), Some((Some(F_B88), 9)));
+    testbank::with(Some(testbank::synthetic()), || {
+        let o = Opts::default();
+        let mut buf = [0u8; BLOB_MAX + 8];
+        let n = encode_edit(&o, Some(F_B88), 9, &mut buf).unwrap();
+        assert_eq!(decode_edit(&mut Opts::default(), &buf[..n]), Some((Some(F_B88), 9)));
+    });
 }
 
 #[test]
 fn program_change_locations() {
-    assert_eq!(program_location(0, 0), Some(0));
-    assert_eq!(program_location(0, 63), Some(63));
-    assert_eq!(program_location(0, 64), None);
-    assert_eq!(program_location(1, 0), Some(64));
-    assert_eq!(program_location(1, 127), Some(191));
-    assert_eq!(program_location(2, 0), Some(192));
-    assert_eq!(program_location(2, 55), Some(192 + 55));      // A78
-    assert_eq!(program_location(2, 56), Some(256));           // B11
-    assert_eq!(program_location(2, 111), Some(256 + 55));     // B78
-    assert_eq!(program_location(2, 112), None);
-    assert_eq!(program_location(3, 0), None);
-    for p in 0..112 {
-        assert_eq!(slot_name(program_location(2, p).unwrap()).as_str().get(..3), Some("60 "));
-    }
+    testbank::with(Some(testbank::synthetic()), || {
+        assert_eq!(program_location(0, 0), Some(0));
+        assert_eq!(program_location(0, 63), Some(63));
+        assert_eq!(program_location(0, 64), None);
+        assert_eq!(program_location(1, 0), Some(64));
+        assert_eq!(program_location(1, 127), Some(191));
+        assert_eq!(program_location(2, 0), Some(192));
+        assert_eq!(program_location(2, 55), Some(192 + 55));      // A78
+        assert_eq!(program_location(2, 56), Some(256));           // B11
+        assert_eq!(program_location(2, 111), Some(256 + 55));     // B78
+        assert_eq!(program_location(2, 112), None);
+        assert_eq!(program_location(3, 0), None);
+        for p in 0..112 {
+            assert_eq!(slot_name(program_location(2, p).unwrap()).as_str().get(..3), Some("60 "));
+        }
+    });
 }
 
 #[test]
 fn edit_buffer_format_1_is_still_read() {
-    // format 1: [1, location u8 (0xFF = none), hash u32 LE] + record
-    let o = Opts::default();
-    let mut buf = vec![1u8, 70, 9, 0, 0, 0];
-    let mut rec = [0u8; BLOB_MAX];
-    let n = encode(&o, &mut rec).unwrap();
-    buf.extend_from_slice(&rec[..n]);
-    assert_eq!(decode_edit(&mut Opts::default(), &buf), Some((Some(70), 9)));
-    buf[1] = 0xFF;
-    assert_eq!(decode_edit(&mut Opts::default(), &buf), Some((None, 9)));
-    // format 2 with a Juno-60 location
-    let mut b2 = [0u8; BLOB_MAX + 8];
-    let n = encode_edit(&o, Some(300), 5, &mut b2).unwrap();
-    assert_eq!(decode_edit(&mut Opts::default(), &b2[..n]), Some((Some(300), 5)));
+    testbank::with(Some(testbank::synthetic()), || {
+        // format 1: [1, location u8 (0xFF = none), hash u32 LE] + record
+        let o = Opts::default();
+        let mut buf = vec![1u8, 70, 9, 0, 0, 0];
+        let mut rec = [0u8; BLOB_MAX];
+        let n = encode(&o, &mut rec).unwrap();
+        buf.extend_from_slice(&rec[..n]);
+        assert_eq!(decode_edit(&mut Opts::default(), &buf), Some((Some(70), 9)));
+        buf[1] = 0xFF;
+        assert_eq!(decode_edit(&mut Opts::default(), &buf), Some((None, 9)));
+        // format 2 with a Juno-60 location
+        let mut b2 = [0u8; BLOB_MAX + 8];
+        let n = encode_edit(&o, Some(300), 5, &mut b2).unwrap();
+        assert_eq!(decode_edit(&mut Opts::default(), &b2[..n]), Some((Some(300), 5)));
+    });
 }

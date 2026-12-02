@@ -14,6 +14,8 @@
 //   JUNO_DURATION_MS length of the recording / MIDI script after the start mark.
 //   JUNO_START_DELAY_MS  start mark = firmware boot message + this delay (default 300).
 //   JUNO_NO_VIDEO    if set: don't write BMP frames (faster, less disk).
+//   TQ106_BANK       factory bank image (factory/make_bank.py) to preload into the
+//                    simulated flash at 0xF00000 (bank.rs); without it: no bank.
 //
 // The start mark is the firmware's `Hello from TQ-106!` UART line plus the
 // delay, so options are applied before the first MIDI byte, as on hardware.
@@ -129,6 +131,12 @@ int main(int argc, char** argv) {
     std::ifstream fin(FIRMWARE_BIN_PATH, std::ios::in | std::ios::binary);
     fin.read(spiflash_data + SPIFLASH_FW_OFFSET, spiflash_size_bytes);
 #endif
+
+    if (const char* bank_path = getenv("TQ106_BANK")) {
+        std::ifstream fbank(bank_path, std::ios::in | std::ios::binary);
+        fbank.read(spiflash_data + 0xF00000, 0x10000);
+        printf("sim_juno: factory bank %s (%ld bytes) at 0xF00000\n", bank_path, (long)fbank.gcount());
+    }
 
     PSRAMDriver psram_driver(top);
     DVIDriver dvi_driver(top);

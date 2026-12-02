@@ -1,57 +1,41 @@
-//! Tests for `fw/src/factory.rs`: Juno-106 SysEx patch bytes -> patch options.
+//! Tests for `fw/src/factory.rs`: Juno-106 patch bytes -> patch options.
+//!
+//! The conversion tests use synthetic patch bytes. The checks against the real
+//! factory data run only when the bank was generated locally
+//! (`factory/make_bank.py` -> `tiliqua/gateware/build/tq-106-bank.bin`); the
+//! repository holds no Roland data.
 
 use opts::OptionTrait;
 
+use crate::bank::Bank;
 use crate::factory::*;
 use crate::options::*;
 use crate::preset;
+use crate::testbank;
 
 fn k(v: u32) -> u16 {
     ((v * 32768 + 63) / 127) as u16
 }
 
 #[test]
-fn table_is_complete() {
-    assert_eq!(J106.len(), 128);
-    assert_eq!(J106[0].name, "Brass");           // A11
-    assert_eq!(J106[1].name, "Brass Swell");     // A12
-    assert!(J106.iter().all(|p| !p.name.is_empty() && p.data.iter().all(|&b| b < 128)));
-}
-
-#[test]
-fn juno60_table() {
-    assert_eq!(J60.len(), 112);
-    assert_eq!(J60[0].name, "Strings 1");
-    assert_eq!(J60[56].name, "Low Strings");
-    assert!(J60.iter().all(|p| !p.name.is_empty() && p.data.iter().all(|&b| b < 128)));
-    // Strings 1 (bank A 11): 8', saw, chorus II, gate off (ENV), HPF flat
+fn sliders_convert_one_by_one() {
+    let d: [u8; 18] = [20, 49, 0, 102, 0, 35, 13, 58, 0, 86, 108, 3, 49, 45, 32, 0, 0x51, 0x11];
     let mut o = Opts::default();
-    apply_j106(&mut o, &J60[0].data);
-    assert_eq!(o.dco.range.value, DcoRange::Ft8);
-    assert_eq!((o.dco.saw.value, o.dco.pulse.value), (Switch::On, Switch::Off));
-    assert_eq!(o.adsr.vca_mode.value, VcaMode::Env);
-    assert_eq!(o.vcf.hpf.value, HpfMode::Flat);
-}
-
-#[test]
-fn brass_a11_converts_slider_by_slider() {
-    // A11 Brass: 14 31 00 66 00 23 0D 3A 00 56 6C 03 31 2D 20 00 51 11
-    let mut o = Opts::default();
-    apply_j106(&mut o, &J106[0].data);
-    assert_eq!(o.lfo.rate.value, k(0x14));
-    assert_eq!(o.lfo.delay.value, k(0x31));
+    apply_j106(&mut o, &d);
+    assert_eq!(o.lfo.rate.value, k(20));
+    assert_eq!(o.lfo.delay.value, k(49));
     assert_eq!(o.dco.lfo.value, 0);
-    assert_eq!(o.dco.pw.value, ((0x66 * 32768 + 52) / 105) as u16, "PWM is byte / 105");
+    assert_eq!(o.dco.pw.value, ((102 * 32768 + 52) / 105) as u16, "PWM is byte / 105");
     assert_eq!(o.dco.noise.value, 0);
-    assert_eq!(o.vcf.cutoff.value, k(0x23));
-    assert_eq!(o.vcf.reso.value, k(0x0D));
-    assert_eq!(o.vcf.env_amt.value, k(0x3A));
+    assert_eq!(o.vcf.cutoff.value, k(35));
+    assert_eq!(o.vcf.reso.value, k(13));
+    assert_eq!(o.vcf.env_amt.value, k(58));
     assert_eq!(o.vcf.lfo.value, 0);
-    assert_eq!(o.vcf.kbd_track.value, k(0x56));
-    assert_eq!(o.adsr.attack.value, k(0x03));
-    assert_eq!(o.adsr.decay.value, k(0x31));
-    assert_eq!(o.adsr.sustain.value, k(0x2D));
-    assert_eq!(o.adsr.release.value, k(0x20));
+    assert_eq!(o.vcf.kbd_track.value, k(86));
+    assert_eq!(o.adsr.attack.value, k(3));
+    assert_eq!(o.adsr.decay.value, k(49));
+    assert_eq!(o.adsr.sustain.value, k(45));
+    assert_eq!(o.adsr.release.value, k(32));
     assert_eq!(o.dco.sub.value, 0);
     // SW1 0x51: 16', saw, chorus I; SW2 0x11: PWM manual, HPF 1 (flat)
     assert_eq!(o.dco.range.value, DcoRange::Ft16);
@@ -62,6 +46,7 @@ fn brass_a11_converts_slider_by_slider() {
     assert_eq!(o.vcf.env_pol.value, EnvPolarity::Pos);
     assert_eq!(o.adsr.vca_mode.value, VcaMode::Env);
     assert_eq!(o.vcf.hpf.value, HpfMode::Flat);
+    assert_eq!(o.lfo.mode.value, LfoMode::Auto);
 }
 
 #[test]
@@ -87,6 +72,19 @@ fn switch_bytes() {
 }
 
 #[test]
+fn lfo_mode_bit() {
+    // switch byte 2 bit 5 (our extension, set for Juno-60 patches) = LFO mode manual
+    let mut d = [0u8; 18];
+    let mut o = Opts::default();
+    d[17] = 0x20;
+    apply_j106(&mut o, &d);
+    assert_eq!(o.lfo.mode.value, LfoMode::Manual);
+    d[17] = 0;
+    apply_j106(&mut o, &d);
+    assert_eq!(o.lfo.mode.value, LfoMode::Auto, "reset by the next load");
+}
+
+#[test]
 fn vca_level_maps_around_the_default_output_level() {
     let mut d = [0u8; 18];
     let mut o = Opts::default();
@@ -108,7 +106,7 @@ fn options_outside_a_juno_106_patch_are_reset() {
     o.effect.drive.value = 4096;
     o.voice.wheel_vcf.value = 20000;
     o.cv.amt0.value = 77;                       // system option: untouched
-    apply_j106(&mut o, &J106[5].data);
+    apply_j106(&mut o, &testbank::synthetic_record(128, 5).1);
     assert_eq!(o.voice.porta.value, 0);
     assert_eq!(o.voice.assign.value, AssignMode::Poly);
     assert_eq!(o.effect.drive.value, 0);
@@ -116,39 +114,56 @@ fn options_outside_a_juno_106_patch_are_reset() {
     assert_eq!(o.cv.amt0.value, 77);
 }
 
-#[test]
-fn every_factory_patch_survives_a_preset_record() {
-    // writing a loaded factory patch to a USER slot stores exactly that sound
-    for p in J106.iter() {
-        let mut o = Opts::default();
-        apply_j106(&mut o, &p.data);
-        let mut buf = [0u8; preset::BLOB_MAX];
-        let n = preset::encode(&o, &mut buf).unwrap();
-        let mut back = Opts::default();
-        assert!(preset::decode(&mut back, &buf[..n]));
-        assert_eq!(preset::patch_hash(&back), preset::patch_hash(&o), "{}", p.name);
-        assert_eq!(back.vcf.cutoff.value(), o.vcf.cutoff.value());
-    }
+fn every_patch(b: &Bank) -> Vec<Patch> {
+    (0..b.n106()).filter_map(|i| b.j106(i)).chain((0..b.n60()).filter_map(|i| b.j60(i))).collect()
 }
 
 #[test]
-fn juno60_lfo_mode() {
-    // switch byte 2 bit 5 (our extension) = LFO mode manual
-    let mut d = [0u8; 18];
+fn every_factory_patch_survives_a_preset_record() {
+    // writing a loaded factory patch to a USER slot stores exactly that sound
+    for bytes in [Some(testbank::synthetic()), testbank::real()].into_iter().flatten() {
+        let b = Bank::parse(bytes).unwrap();
+        for p in every_patch(&b) {
+            let mut o = Opts::default();
+            apply_j106(&mut o, &p.data);
+            let mut buf = [0u8; preset::BLOB_MAX];
+            let n = preset::encode(&o, &mut buf).unwrap();
+            let mut back = Opts::default();
+            assert!(preset::decode(&mut back, &buf[..n]));
+            assert_eq!(preset::patch_hash(&back), preset::patch_hash(&o), "{}", p.name);
+            assert_eq!(back.vcf.cutoff.value(), o.vcf.cutoff.value());
+        }
+    }
+}
+
+// --- the real factory data (only with a locally generated bank) ---------------
+
+#[test]
+fn real_bank_matches_the_factory_lists() {
+    let Some(bytes) = testbank::real() else {
+        eprintln!("skipped: no build/tq-106-bank.bin (factory/make_bank.py)");
+        return;
+    };
+    let b = Bank::parse(bytes).expect("real bank valid");
+    assert_eq!((b.n106(), b.n60()), (128, 112));
+    assert_eq!(b.j106(0).unwrap().name, "Brass");           // A11
+    assert_eq!(b.j106(127).unwrap().name, "Owgan");         // B88
+    assert_eq!(b.j60(0).unwrap().name, "Strings 1");        // 60 A11
+    assert_eq!(b.j60(56).unwrap().name, "Low Strings");     // 60 B11
+    assert_eq!(b.j60(111).unwrap().name, "The Surge");      // 60 B78
+    // Strings 1: 8', saw, ENV VCA, HPF flat
     let mut o = Opts::default();
-    d[17] = 0x20;
-    apply_j106(&mut o, &d);
-    assert_eq!(o.lfo.mode.value, LfoMode::Manual);
-    d[17] = 0;
-    apply_j106(&mut o, &d);
-    assert_eq!(o.lfo.mode.value, LfoMode::Auto, "reset by the next load");
-    // Juno-60 tape: A21 Piano 1 is manual (DCO LFO only with the trigger), A11 auto
-    apply_j106(&mut o, &J60[8].data);
-    assert_eq!((J60[8].name, o.lfo.mode.value), ("Piano 1", LfoMode::Manual));
-    assert!(o.dco.lfo.value > 0);
-    apply_j106(&mut o, &J60[0].data);
+    apply_j106(&mut o, &b.j60(0).unwrap().data);
+    assert_eq!(o.dco.range.value, DcoRange::Ft8);
+    assert_eq!((o.dco.saw.value, o.dco.pulse.value), (Switch::On, Switch::Off));
+    assert_eq!(o.adsr.vca_mode.value, VcaMode::Env);
+    assert_eq!(o.vcf.hpf.value, HpfMode::Flat);
     assert_eq!(o.lfo.mode.value, LfoMode::Auto);
-    assert_eq!(J60.iter().filter(|p| p.data[17] & 0x20 != 0).count(), 29);
-    // Juno-106 patches have no LFO mode: all auto
-    assert!(J106.iter().all(|p| p.data[17] & 0x20 == 0));
+    // A21 Piano 1: LFO mode manual, with a DCO LFO amount for the trigger
+    apply_j106(&mut o, &b.j60(8).unwrap().data);
+    assert_eq!((b.j60(8).unwrap().name, o.lfo.mode.value), ("Piano 1", LfoMode::Manual));
+    assert!(o.dco.lfo.value > 0);
+    let manual = (0..112).filter(|&i| b.j60(i).unwrap().data[17] & 0x20 != 0).count();
+    assert_eq!(manual, 29, "Juno-60 patches with LFO mode manual");
+    assert!((0..128).all(|i| b.j106(i).unwrap().data[17] & 0x20 == 0), "no LFO mode on the 106");
 }

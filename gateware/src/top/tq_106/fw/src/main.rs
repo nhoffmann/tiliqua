@@ -535,6 +535,20 @@ fn main() -> ! {
 
     info!("Hello from TQ-106!");
 
+    // Factory bank (Roland factory patches, loaded by the user into flash,
+    // bank.rs); read in place through the memory-mapped flash.
+    {
+        use tiliqua_fw::bank;
+        // SAFETY: the whole SPI flash is memory-mapped read-only at SPIFLASH_BASE.
+        let bytes: &'static [u8] = unsafe { core::slice::from_raw_parts(
+            (SPIFLASH_BASE + bank::FLASH_OFFSET) as *const u8, bank::MAX_SIZE) };
+        match bank::install(bytes) {
+            Ok(b) => info!("bank: {} Juno-106 + {} Juno-60 factory patches", b.n106(), b.n60()),
+            Err(bank::Error::Missing) => info!("bank: none (factory groups empty, see factory/README.md)"),
+            Err(e) => error!("bank: rejected ({:?}), factory groups empty", e),
+        }
+    }
+
     let bootinfo = init_bootinfo();
     let modeline = bootinfo.modeline.clone().maybe_override_fixed(
         FIXED_MODELINE, CLOCK_DVI_HZ);
@@ -741,7 +755,8 @@ fn main() -> ! {
             //
 
             let mut sel = preset::selected_slot(&opts);
-            // Juno-60 groups have 7 banks: bank 8 snaps back to 7
+            // Juno-60 groups have 7 banks: bank 8 snaps back to 7; a factory group
+            // without a loaded bank snaps back to USER
             if !preset::is_valid(sel) {
                 sel = preset::valid_location(sel);
                 critical_section::with(|cs| {

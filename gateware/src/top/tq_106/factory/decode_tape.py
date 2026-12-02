@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Decode Roland Juno-106 data cassette recordings (WAV) into `juno106_factory.txt`.
+"""Decode Roland Juno-106 data cassette recordings (WAV). Used by `make_bank.py`;
+run on its own it writes `juno106_factory.txt` for inspection (not committed).
 
     python3 decode_tape.py "JUNO106 Bank A.wav" "JUNO106 Bank B.wav"
 

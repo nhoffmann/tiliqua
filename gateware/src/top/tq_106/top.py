@@ -90,6 +90,8 @@ can also be used to control most of these through CCs as follows:
 
         PRESET  group          -  user (A1..H8) / 106 A / 106 B (Juno-106 factory)
                                    / 60 A / 60 B (Juno-60 factory, banks 1..7)
+                                   factory groups need the factory bank (made
+                                   from Roland's tapes, factory/README.md)
         PRESET  bank           -  A..H / 1..8 (selecting group / bank / patch loads it)
         PRESET  patch          -  1..8 (MIDI: CC 0 = 0, program 0-63 = A1..H8;
                                    CC 0 = 1, program 0-127 = 106 A11..B88;

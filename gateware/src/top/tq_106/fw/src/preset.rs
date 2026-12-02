@@ -207,16 +207,18 @@ const J60_START: Loc = 3 * GROUP_SIZE;
 /// Juno-60 banks per group (56 patches).
 const J60_BANKS: Loc = 7;
 
-/// The factory patch at `loc` (`None` for USER / invalid locations).
-pub fn factory(loc: Loc) -> Option<&'static crate::factory::Patch> {
+/// The factory patch at `loc` (`None` for USER / invalid locations, and for
+/// every factory location while no factory bank is loaded, `bank.rs`).
+pub fn factory(loc: Loc) -> Option<crate::factory::Patch> {
+    let bank = crate::bank::get()?;
     match loc {
-        J106_START..J60_START => crate::factory::J106.get((loc - J106_START) as usize),
+        J106_START..J60_START => bank.j106((loc - J106_START) as usize),
         J60_START..N_LOCATIONS => {
             let (g, i) = ((loc - J60_START) / GROUP_SIZE, (loc - J60_START) % GROUP_SIZE);
             if i / 8 >= J60_BANKS {
                 return None;
             }
-            crate::factory::J60.get((g * J60_BANKS * 8 + i) as usize)
+            bank.j60((g * J60_BANKS * 8 + i) as usize)
         }
         _ => None,
     }
@@ -231,9 +233,16 @@ pub fn is_user(loc: Loc) -> bool {
     loc < USER_SLOTS
 }
 
-/// The nearest valid location: Juno-60 bank 8 (not present) -> bank 7.
+/// The nearest valid location: Juno-60 bank 8 (not present) -> bank 7; a factory
+/// group without a loaded bank -> the USER slot with the same bank / patch.
 pub fn valid_location(loc: Loc) -> Loc {
-    if is_valid(loc) || loc >= N_LOCATIONS { loc } else { loc - 8 }
+    if is_valid(loc) || loc >= N_LOCATIONS {
+        loc
+    } else if loc % GROUP_SIZE >= 8 && is_valid(loc - 8) {
+        loc - 8
+    } else {
+        user_location(loc)
+    }
 }
 
 /// MIDI bank select (CC 0) + program change -> location:

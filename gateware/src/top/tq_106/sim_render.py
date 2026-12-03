@@ -64,7 +64,7 @@ class Note:
     note: int
     on_s: float
     off_s: float
-    velocity: float = 0.99
+    velocity: float = 0.5               # fixed on the hardware (top.py, no velocity)
 
 
 @dataclass

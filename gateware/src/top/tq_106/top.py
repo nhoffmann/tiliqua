@@ -25,7 +25,8 @@ supported, selected on the MISC page).
 
     - Voice mix is sent to output channels 2 and 3 (last 2 jacks).
 
-    - Note velocity scales each voice's envelope (filter and VCA).
+    - Note velocity is ignored, as on the Juno-106: every note uses the full
+      envelope (filter and VCA).
 
     - Filter cutoff is exponential (Juno-style): cutoff knob + keyboard tracking +
       bender (computed per voice by firmware) + env amount x envelope + cutoff CV
@@ -187,6 +188,7 @@ from juno_core import JunoCore
 from juno_tracker import JunoVoiceState, JunoVoiceTracker
 from juno_output import knee
 from juno_cv import JunoCvRouter, JunoCvOut
+from ladder_model import VELOCITY_RAW
 
 class JunoSynth(wiring.Component):
 
@@ -324,9 +326,11 @@ class JunoSynth(wiring.Component):
 
         # per-voice params
         for n in range(n_voices):
-            # Note-on velocity scales the envelope (VCF + VCA).
+            # No velocity (Juno-106): a fixed 0.5 for every note. 0.5 is the
+            # envelope scale the gain staging and the VCF env amount are set for
+            # (ladder_model.env_scale); velocity 127 used to give 0.496.
             vel_out = Signal(MultiADSR.EnvUQ, name=f"vel_out_{n}")
-            m.d.comb += vel_out.eq(fixed.UQ(0, 8)(voice_tracker.o[n].velocity_on))
+            m.d.comb += vel_out.as_value().eq(VELOCITY_RAW)
             # Log-domain note pitch = glide target (bend, vibrato, range added
             # after the glide in JunoCore)
             pitch = Signal(PitchToInc.PitchSQ, name=f"pitch_{n}")

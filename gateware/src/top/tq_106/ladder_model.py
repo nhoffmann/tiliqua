@@ -57,6 +57,19 @@ RES_CURVE = [0.0, 0.19, 0.375, 0.4625, 0.55, 0.62, 0.715, 0.825, 0.95]
 # c = 1.40703 knob - 0.17726. Not clamped here: env / kbd / mod are added first,
 # the gateware clamps the sum. Same formula in firmware fw/src/vcf.rs.
 CUT_KNOB_SCALE = 46106          # 1.40703 * 2**15
+
+# VCF envelope amount. Every note's envelope peaks at 0.5 (fixed velocity, top.py
+# VELOCITY_RAW; env15 = 0.25 .. as Q15 0.5). On the KR-106 (Juno-106) the ENV
+# slider moves the cutoff by about as many steps as the FREQ slider: env amount x
+# full envelope ~ x * 1.40703 octave units (tools/kr106_compare.py-style level
+# matching, 2026-12-03). So env term = mul(env15, env_amt) * 2.8125 (shifts + adds
+# in the gateware: 2 + 1/2 + 1/4 + 1/16).
+VELOCITY_RAW = 1 << 15          # 0.5 in UQ(0,16)
+
+
+def env_scale(z):
+    """env15 x env_amt product -> cutoff offset (x 2.8125), as the gateware."""
+    return (z << 1) + (z >> 1) + (z >> 2) + (z >> 4)
 CUT_KNOB_OFFSET = 5809          # 0.17726 * 2**15
 
 
@@ -144,7 +157,7 @@ class LadderModel:
 
         # exponential cutoff (as Phase 1b)
         cv = cutoff_cv - (cutoff_cv >> 3) - (cutoff_cv >> 4) + (cutoff_cv >> 7)
-        c = base + mul(env15, env_amt) + cv + cutoff_mod
+        c = base + env_scale(mul(env15, env_amt)) + cv + cutoff_mod
         G = G_LUT[cutoff_index(c)]
         beta = ONE - G
 

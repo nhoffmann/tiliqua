@@ -861,8 +861,10 @@ class MultiLadder(wiring.Component):
 
             # --- exponential cutoff -> G -------------------------------------
             with m.State('CUT-MUL'):
+                # env term x 2.8125 (ladder_model.env_scale: KR-106 env range)
                 multiply(env15, self.env_amt.as_value(), lambda z: [
-                    c.eq(cut_base + z + cv_scaled + self.cutoff_mod.as_value())], 'CUT-ADDR')
+                    c.eq(cut_base + (z << 1) + (z >> 1) + (z >> 2) + (z >> 4)
+                         + cv_scaled + self.cutoff_mod.as_value())], 'CUT-ADDR')
 
             with m.State('CUT-ADDR'):
                 idx_shift = 15 - self.CUTOFF_LUT_BITS

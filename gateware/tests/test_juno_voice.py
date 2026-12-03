@@ -88,7 +88,7 @@ class JunoVoiceTests(unittest.TestCase):
         for voice in (0, 1):
             with self.subTest(voice=voice):
                 out = render([Note(voice, 60, 0.0, 1.0)], seconds=0.01)
-                self.assertGreater(rms(out[:, 0]), 0.005)
+                self.assertGreater(rms(out[:, 0]), 0.0025)     # velocity 0.5 (hardware)
                 self.assertEqual(np.abs(out[:, 0] - out[:, 1]).max(), 0.0)
 
     def test_chorus_makes_stereo(self):
@@ -833,7 +833,7 @@ class JunoVoiceTests(unittest.TestCase):
         out = render([Note(0, 60, 0.0, 0.015)], seconds=0.025, params=p)
         held = rms(out[int(0.008 * FS):int(0.015 * FS), 0])
         tail = rms(out[int(0.020 * FS):, 0])
-        self.assertGreater(held, 0.01)
+        self.assertGreater(held, 0.005)                    # velocity 0.5 (hardware)
         self.assertLess(tail, 0.01 * held)
 
     # --- Exponential cutoff (knob / env amount / keyboard tracking / CV) ---------
@@ -993,7 +993,7 @@ class JunoVoiceTests(unittest.TestCase):
         out = render([Note(0, 60, 0.0, 1.0)], seconds=0.015, params=p)
         early = rms(out[:int(0.002 * FS), 0])
         late = rms(out[int(0.010 * FS):, 0])
-        self.assertGreater(early, 0.005)
+        self.assertGreater(early, 0.0025)                  # velocity 0.5 (hardware)
         self.assertLess(late, 0.01 * early)
 
 

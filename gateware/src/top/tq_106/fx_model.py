@@ -19,8 +19,11 @@ Chorus (mono in, stereo out):
   ``3.5 ms + mI * dI * triI + mII * dII * triII`` (``mI``, ``mII`` from the mode:
   I, II or both), the right tap uses the inverted LFOs (180 degrees).
 - Linear interpolation between delay samples, 15 kHz one-pole post-filter per tap.
-- Mix per channel ``1.2 (0.4 dry + 0.6 wet) = 0.48 dry + 0.72 wet``; chorus off
-  outputs the dry signal on both channels.
+- Mix per channel ``0.92 dry + 1.30 wet``; chorus off outputs the dry signal on
+  both channels. Measured on KR-106 renders (beating of a near-sine E5 through
+  chorus I / II: components 1.30 / 0.95 and 1.30 / 0.89 of the dry level, +4 dB
+  re chorus off; docs/KR106_COMPARISON.md, 2026-12-04). Was 0.48 / 0.72 (-1 dB).
+  Headroom: a 6-voice chord peaks at ~0.18 of full scale here.
 
 All values are integers with 15 fractional bits (32768 = 1.0), ``mul(a, b) =
 (a * b) >> 15`` like the gateware MAC. Delays are in 1/256 samples.
@@ -41,8 +44,8 @@ DEPTH_II = round(0.0011 * FS * (1 << DELAY_FRAC))      # +-1.1 ms
 RATE_I = round(0.513 / FS * 2 ** 32)
 RATE_II = round(0.863 / FS * 2 ** 32)
 SHELF_K = round((10 ** (10 / 20) - 1) * ONE)           # +10 dB shelf
-DRY = round(0.48 * ONE)
-WET = round(0.72 * ONE)
+DRY = round(0.92 * ONE)
+WET = round(1.30 * ONE)
 
 HPF_FLAT = 1
 CHORUS_OFF, CHORUS_I, CHORUS_II, CHORUS_I_II = 0, 1, 2, 3

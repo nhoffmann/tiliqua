@@ -591,16 +591,17 @@ class JunoVoiceTests(unittest.TestCase):
         self.assertEqual(out_stage.knee(-0.4), -out_stage.knee(0.4))
 
     def test_output_level(self):
-        """Default level (drive off), velocity 0.75: a 6-voice default chord peaks
-        near the knee (~5 V), a single note stays linear (~1.6 V); drive adds
-        saturation without a big level jump."""
+        """Default level (drive off), velocity 0.5 (fixed on the hardware): a
+        6-voice default chord peaks at or a little into the knee (~5 V; since the
+        KR-106 passband compensation, 2026-12-04), a single note stays linear
+        (~1.6 V); drive adds saturation without a big level jump."""
         p = Params(sustain=1.0)
-        one = render([Note(0, 48, 0.0, 0.5, velocity=0.75)], 0.4, p)[int(0.2 * FS):]
-        chord = render([Note(v, n, 0.0, 0.5, velocity=0.75)
+        one = render([Note(0, 48, 0.0, 0.5, velocity=0.5)], 0.4, p)[int(0.2 * FS):]
+        chord = render([Note(v, n, 0.0, 0.5, velocity=0.5)
                         for v, n in enumerate([48, 52, 55, 60, 64, 67])], 0.4, p)[int(0.2 * FS):]
         o1, o6 = out_stage.output(one), out_stage.output(chord)
         self.assertTrue(0.15 < np.abs(o1).max() < 0.25)
-        self.assertTrue(0.55 < np.abs(o6).max() < 0.72)
+        self.assertTrue(0.55 < np.abs(o6).max() < 0.85)
         # single note is in the linear range: output = 8 * pre_gain * core
         self.assertLess(np.abs(o1).max(), out_stage.KNEE)
         od = out_stage.output(chord, drive_knob=1.0)
@@ -876,11 +877,11 @@ class JunoVoiceTests(unittest.TestCase):
         (two octaves up -> ~4x centroid). kbd=0: much less than 4x."""
         ratios = {}
         for kbd in (0.0, 1.0):
-            # cutoff 0.3 (~160 Hz; tracking is relative to C1, so kbd=1 adds +2 oct at
-            # C3 and +4 oct at C5): both tracked cutoffs stay well below the top of
-            # the range, and without tracking the ratio stays far from 4 (1.27)
-            lo = self._centroid(note=48, cutoff=0.3, env_amt=0.0, kbd=kbd)
-            hi = self._centroid(note=72, cutoff=0.3, env_amt=0.0, kbd=kbd)
+            # cutoff 0.5 (~640 Hz; tracking is relative to C4, so kbd=1 gives -1 oct
+            # at C3 and +1 oct at C5): both tracked cutoffs stay well inside the
+            # range, and without tracking the ratio stays far from 4
+            lo = self._centroid(note=48, cutoff=0.5, env_amt=0.0, kbd=kbd)
+            hi = self._centroid(note=72, cutoff=0.5, env_amt=0.0, kbd=kbd)
             ratios[kbd] = hi / lo
         self.assertAlmostEqual(ratios[1.0], 4.0, delta=0.6)
         self.assertLess(ratios[0.0], 3.0)

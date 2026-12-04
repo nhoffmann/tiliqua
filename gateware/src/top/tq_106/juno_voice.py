@@ -706,7 +706,7 @@ class MultiLadder(wiring.Component):
 
     Bit-exact with ``top.tq_106.ladder_model.LadderModel`` (see there for the
     algorithm): zero-delay-feedback TPT ladder, tanh (LUT) on the stage input,
-    resonance ``k = 4.5 res``, Q compensation ``1 + 0.5 res^2``, 2x oversampling
+    resonance ``k = 4.5 res``, passband compensation ``1 + k / 2`` (KR-106 fit), 2x oversampling
     (input held, outputs averaged). ``reso`` is the resonance knob 0..32768.
 
     One ``PipelinedMAC``: ~29 multiplies per voice, ~130 cycles per voice.
@@ -883,9 +883,9 @@ class MultiLadder(wiring.Component):
 
             # --- per-sample coefficients --------------------------------------
             with m.State('K-HALF'):
-                multiply(self.reso, LM.K_HALF_SCALE, lambda z: [k_half.eq(z)], 'COMP')
-            with m.State('COMP'):
-                multiply(self.reso, self.reso, lambda z: [comp.eq(ONE + (z >> 1))], 'XCOMP')
+                # passband compensation 1 + k / 2 (ladder_model, KR-106 fit)
+                multiply(self.reso, LM.K_HALF_SCALE,
+                         lambda z: [k_half.eq(z), comp.eq(ONE + z)], 'XCOMP')
             with m.State('XCOMP'):
                 # drive calibrated against the KR-106: input / 4, output summed
                 multiply(x >> LM.IN_SHIFT, comp, lambda z: [xc.eq(z)], 'G2')

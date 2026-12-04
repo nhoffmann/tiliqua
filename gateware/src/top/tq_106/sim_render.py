@@ -45,7 +45,7 @@ EnvUQ = MultiADSR.EnvUQ
 
 def cutoff_base(cutoff, kbd, note, bend_vcf=0.0):
     """Per-voice cutoff base, same formula as the firmware (normalized octaves):
-    cutoff + keyboard tracking relative to C1 (note 24, KR-106) + bender -> VCF
+    cutoff + keyboard tracking relative to C4 (note 60, KR-106) + bender -> VCF
     (``bend_vcf`` = bend x sensitivity, -1..1 = +-2 octaves; fw main.rs).
     ``cutoff`` is the internal c (0..1 = 20 Hz .. 20.5 kHz); the firmware gets it
     from the knob via ``ladder_model.cutoff_knob_to_c`` (Juno-106 slider curve)."""

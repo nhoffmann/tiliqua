@@ -10,8 +10,10 @@ Layer 1 of the Juno VCF (see ``docs/JUNO_PORTING_PLAN.md``):
   ``y4 = G^4 u + S``, ``u = (x - k S) / (1 + k G^4)``.
 - Saturation: ``tanh`` (lookup table + linear interpolation) on ``u``, the signal
   entering the stages; this limits the resonance.
-- Resonance ``k = 4.5 res`` (self-oscillates near the top), Q compensation
-  ``x * (1 + 0.5 res^2)`` (Juno BA662 behaviour, per KR-106 docs).
+- Resonance ``k = 4.5 res`` (self-oscillates near the top), passband
+  compensation ``x * (1 + k / 2)``: fitted to KR-106 renders (open filter,
+  RES 13 / 44 / 90: -1.7 / -3.6 / -4.5 dB vs -2.0 / -3.5 / -4.1 dB;
+  docs/KR106_COMPARISON.md, 2026-12-04).
 - 2x oversampling: the input is held for two filter iterations, the two outputs
   are summed; input scaled by 1/4 (drive calibrated against the KR-106).
 - ``G = g / (1 + g)``, ``g = tan(pi fc / 96 kHz)`` from a 1024-entry cutoff LUT;
@@ -78,9 +80,10 @@ def cutoff_knob_to_c(knob_raw):
     return ((knob_raw * CUT_KNOB_SCALE) >> 15) - CUT_KNOB_OFFSET
 
 
-# Keyboard tracking reference: C1 (MIDI 24, 32.703 Hz), as the KR-106 formula
-# log(noteFreq / 32.703) * kbd.
-KBD_REF_NOTE = 24
+# Keyboard tracking pivot: C4 (MIDI 60). KR-106 renders (noise, high resonance,
+# KYBD 0 / 64 / 127, notes C2 / C4 / C6) put the same cutoff at C4 for every KYBD
+# setting, 1 octave per octave at full KYBD (docs/KR106_COMPARISON.md, 2026-12-04).
+KBD_REF_NOTE = 60
 
 
 def res_knob_to_reg(knob):
@@ -161,9 +164,9 @@ class LadderModel:
         G = G_LUT[cutoff_index(c)]
         beta = ONE - G
 
-        # resonance and Q compensation (global, recomputed per voice)
+        # resonance and passband compensation (global, recomputed per voice)
         k_half = mul(res, K_HALF_SCALE)
-        comp = ONE + (mul(res, res) >> 1)
+        comp = ONE + k_half
         xc = mul(x >> IN_SHIFT, comp)
         G2 = mul(G, G)
         G4 = mul(G2, G2)

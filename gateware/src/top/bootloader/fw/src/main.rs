@@ -96,6 +96,8 @@ struct App {
     modeline: DVIModeline,
     autoboot_slot: Option<usize>,
     autoboot_countdown_ms: u32,
+    // Remote boot (tq-106 branch): partial command line from the debug UART.
+    remote_line: String<16>,
 }
 
 impl App {
@@ -545,10 +547,52 @@ fn tick_handler(app: &Mutex<RefCell<App>>) {
             }
         }
 
+        // Remote boot (tq-106 branch): "boot N" + newline on the debug UART
+        // starts slot N, as if it was selected with the encoder.
+        if let Some(n) = remote_boot_poll(&mut app.remote_line) {
+            if app.reboot_n.is_some() {
+                warn!("remote boot: already rebooting");
+            } else if app.manifests.get(n).is_some_and(|m| m.is_some()) {
+                info!("remote boot: slot {n}");
+                app.autoboot_slot = None;
+                app.autoboot_countdown_ms = 0;
+                app.reboot_n = Some(n);
+            } else {
+                warn!("remote boot: slot {n} is empty");
+            }
+        }
+
         if app.reboot_n.is_some() {
             app.time_since_reboot_requested += TICK_PERIOD_MS;
         }
     });
+}
+
+/// Remote boot (tq-106 branch): read the bytes waiting on the debug UART (RX
+/// only; the logger owns TX) and return N once a "boot N" line is complete.
+fn remote_boot_poll(line: &mut String<16>) -> Option<usize> {
+    let uart = unsafe { pac::UART0::steal() };
+    let mut cmd = None;
+    while uart.rx_avail().read().rxe().bit() {
+        let b = uart.rx_data().read().data().bits() as u8;
+        match b {
+            b'\r' | b'\n' => {
+                if let Some(n) = line.trim().strip_prefix("boot ") {
+                    cmd = n.trim().parse::<usize>().ok();
+                    if cmd.is_none() {
+                        warn!("remote boot: bad slot '{n}'");
+                    }
+                }
+                line.clear();
+            }
+            _ => {
+                if line.push(b as char).is_err() {
+                    line.clear();
+                }
+            }
+        }
+    }
+    cmd
 }
 
 fn boot_slot(app: &mut App, n: usize, display: &mut DMAFramebuffer0) {
@@ -1016,6 +1060,7 @@ fn main() -> ! {
         modeline: modeline.clone(),
         autoboot_slot: autoboot_to,
         autoboot_countdown_ms: if autoboot_to.is_some() { 5000 } else { 0 },
+        remote_line: String::new(),
     }));
 
     // Until this point, the video gateware is held in reset. Now that we have a target modeline

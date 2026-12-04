@@ -347,7 +347,7 @@ pub struct DcoOpts {
 }
 
 // Juno-style VCF: exponential cutoff (20 Hz .. 20.5 kHz); the cutoff knob behaves like
-// the Juno-106 VCF FREQ slider (fw vcf.rs). Keyboard tracking relative to C1.
+// the Juno-106 VCF FREQ slider (fw vcf.rs). Keyboard tracking relative to C4.
 #[derive(OptionPage, Clone)]
 pub struct VcfOpts {
     #[option]

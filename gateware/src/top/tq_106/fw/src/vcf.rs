@@ -8,8 +8,9 @@ pub fn cutoff_knob_to_c(knob: u16) -> i32 {
     ((i32::from(knob) * 46106) >> 15) - 5809
 }
 
-/// Keyboard tracking reference note: C1 (MIDI 24), as the KR-106.
-pub const KBD_REF_NOTE: i32 = 24;
+/// Keyboard tracking pivot note: C4 (MIDI 60), as measured on the KR-106
+/// (`ladder_model.KBD_REF_NOTE`).
+pub const KBD_REF_NOTE: i32 = 60;
 
 /// Resonance knob -> `reso` register (0..32768, gateware k = 4.5 * reso).
 /// Piecewise linear at knob = 0, 1/8, ..., 1; calibrated against the KR-106

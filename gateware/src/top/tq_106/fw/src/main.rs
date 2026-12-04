@@ -217,7 +217,7 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
         app.synth.set_fx(opts.vcf.hpf.value as u8, opts.effect.chorus.value as u8);
 
         // Exponential cutoff (normalized octaves, 32768 = 1.0 = 10 octaves).
-        // Per voice: knob (Juno-106 slider curve) + keyboard tracking (relative to C1)
+        // Per voice: knob (Juno-106 slider curve) + keyboard tracking (relative to C4)
         // + bender / mod wheel (VOICE bend-vcf / wheel-vcf) + variance.
         // Env amount (bipolar) and CV in1 are added per sample in gateware.
         {
@@ -231,7 +231,7 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
                             * WHEEL_VCF_RANGE >> 15;
             let notes = app.synth.voice_notes();
             for (voice, note) in notes.iter().enumerate() {
-                // kbd * (note - C1) / 12 octaves, 1 octave = 1/10 = 3276.8 raw
+                // kbd * (note - C4) / 12 octaves, 1 octave = 1/10 = 3276.8 raw
                 let track = kbd * (i32::from(*note) - vcf::KBD_REF_NOTE) / 120;
                 let var = variance::cutoff_raw(voice, opts.voice.variance.value);
                 let base = (cutoff + track + bend_off + wheel_off + var).clamp(-32768, 32767);

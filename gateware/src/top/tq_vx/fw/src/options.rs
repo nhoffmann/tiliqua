@@ -124,6 +124,34 @@ pub enum CarrierSource {
     In2,
 }
 
+/// in1 -> delay time (gateware `dtime.py` modes).
+#[repr(u8)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
+#[strum(serialize_all = "kebab-case")]
+pub enum In1Mode {
+    #[default]
+    Menu,
+    Cv,
+    Clock,
+    Midi,
+}
+
+/// Delay time = clock period x ratio (gateware `dtime.RATIOS`, same order).
+#[repr(u8)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
+#[strum(serialize_all = "kebab-case")]
+pub enum SyncRatio {
+    #[strum(serialize = "1/4")] Quarter,
+    #[strum(serialize = "1/2")] Half,
+    #[strum(serialize = "3/4")] ThreeQuarter,
+    #[default]
+    #[strum(serialize = "1")]   One,
+    #[strum(serialize = "3/2")] ThreeHalf,
+    #[strum(serialize = "2")]   Two,
+    #[strum(serialize = "3")]   Three,
+    #[strum(serialize = "4")]   Four,
+}
+
 #[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
 #[strum(serialize_all = "kebab-case")]
 pub enum StutterMode {
@@ -344,6 +372,16 @@ pub struct DelayOpts {
     pub level: IntOption<PercentParams>,
     #[option]
     pub freeze: EnumOption<OnOff>,
+    /// in1: menu time, CV (cv-min .. cv-max over 0..8 V), gate clock or MIDI
+    /// clock (period x ratio)
+    #[option]
+    pub in1: EnumOption<In1Mode>,
+    #[option(10)]
+    pub cv_min: IntOption<DelayMsParams>,
+    #[option(1000)]
+    pub cv_max: IntOption<DelayMsParams>,
+    #[option]
+    pub ratio: EnumOption<SyncRatio>,
 }
 
 // Main output (out3): level, then the limiter.

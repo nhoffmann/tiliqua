@@ -47,7 +47,7 @@ class CurveTests(unittest.TestCase):
 
     def test_unity_is_bit_exact(self):
         x = sine(4800, 20000)
-        y, gr = dynamics_model(x, slope=0, makeup=0)
+        y, gr = dynamics_model(x, defaults=dict(COMP_DEFAULTS, makeup=0), slope=0)
         self.assertTrue(np.array_equal(y, x))
         self.assertTrue(np.all(gr == 0))
 
@@ -62,6 +62,16 @@ class CurveTests(unittest.TestCase):
                                       attack=D.coef_for_ms(1), release=D.coef_for_ms(300))
                 exp = lvl if lvl < thr else thr + (lvl - thr) / 4
                 self.assertAlmostEqual(peak_db(y[FS // 2:]), exp, delta=0.6)
+
+    def test_makeup_slews(self):
+        """A makeup step glides (log domain, ~64 samples) instead of jumping:
+        click-free, so the limiter's makeup can be the master level."""
+        x = sine(FS // 4, 32768 * 10 ** (-40 / 20))
+        sched = {2000: dict(makeup=db_to_lg(-60))}
+        y, _ = dynamics_model(x, sched, defaults=dict(COMP_DEFAULTS, makeup=0))
+        env = np.abs(y[1900:2600])
+        self.assertGreater(env[100:110].max(), 0.5 * env[:90].max())   # not cut at once
+        self.assertLess(env[-100:].max(), 2)                            # gone after ~0.5 ms .. 10 ms
 
     def test_makeup(self):
         x = sine(FS // 2, 32768 * 10 ** (-40 / 20))           # below threshold

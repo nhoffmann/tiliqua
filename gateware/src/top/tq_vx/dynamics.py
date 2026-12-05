@@ -15,7 +15,11 @@ Q8: 256 = one octave = 6.02 dB, 0 = full scale):
 3. Smoothing (log domain): ``gs`` (Q16 = Q8 << 8) moves toward ``gc``:
    ``gs += ((gc << 8) - gs) * k >> 16`` with ``k = attack`` when the reduction
    grows, else ``release`` (Q16; 65536 = instant).
-4. Gain: ``g = makeup - (gs >> 8)`` (Q8 log2), linear ``lin = EXP[g & 255] << (g >> 8)``
+4. Gain: ``makeup`` is slewed per sample in the log domain (``mk`` = Q8 << 6,
+   one-pole 64 samples, steps rounded away from zero, as the other slews), so
+   it can also serve as a click-free output level (the limiter's makeup is the
+   master level, down to -16 octaves = silent). ``g = (mk >> 6) - (gs >> 8)``
+   (Q8 log2), linear ``lin = EXP[g & 255] << (g >> 8)``
    (table of 2**(f/256) in Q16; shifts right for negative octaves).
 5. Output ``y = clamp((x * lin + 2**15) >> 16)``.
 
@@ -53,6 +57,8 @@ LOG_LUT = [round(math.log2(1 + i / 256) * 256) for i in range(256)]
 EXP_LUT = [round(2 ** (i / 256) * 65536) for i in range(256)]
 MAX_OCT = 4                             # gain up to 2**4 (+24 dB)
 INSTANT = 1 << 16
+MK_FRAC = 6                             # makeup slew: fraction bits / shift (64 samples)
+MK_SHIFT = 6
 
 
 def db_to_lg(db):
@@ -93,6 +99,7 @@ class DynamicsModel:
     def __init__(self, defaults=COMP_DEFAULTS, **params):
         self.p = dict(defaults, **params)
         self.gs = 0
+        self.mk = defaults["makeup"] << MK_FRAC
 
     def step(self, x, **params):
         p = self.p
@@ -103,7 +110,9 @@ class DynamicsModel:
         diff = (gc << 8) - self.gs
         k = p["attack"] if diff > 0 else p["release"]
         self.gs += (diff * min(k, INSTANT)) >> 16
-        g = min(p["makeup"], MAX_OCT * OCT) - (self.gs >> 8)
+        diff = (min(p["makeup"], MAX_OCT * OCT) << MK_FRAC) - self.mk
+        self.mk += (diff + (1 << MK_SHIFT) - 1) >> MK_SHIFT if diff > 0 else diff >> MK_SHIFT
+        g = (self.mk >> MK_FRAC) - (self.gs >> 8)
         lin = exp2_q16(g)
         y = min(max((x * lin + (1 << 15)) >> 16, LO), HI)
         return y, self.gs >> 8
@@ -170,6 +179,9 @@ class DynamicsBank(wiring.Component):
         ch = Signal(range(max(n, 2)))
         gs_all = Array(Signal(signed(24), name=f"gs{c}") for c in range(n))
         gs = gs_all[ch]
+        mk_all = Array(Signal(signed(13 + MK_FRAC), init=d["makeup"] << MK_FRAC, name=f"mk{c}")
+                       for c, d in enumerate(self.defaults_list))
+        mk = mk_all[ch]
         for c in range(n):
             m.d.comb += self.port("gr", c).eq(gs_all[c] >> 8)
 
@@ -215,6 +227,11 @@ class DynamicsBank(wiring.Component):
         makeup = Signal(signed(13))
         mk_in = sel("makeup")
         m.d.comb += makeup.eq(Mux(mk_in > MAX_OCT * OCT, MAX_OCT * OCT, mk_in))
+        mk_diff = Signal(signed(13 + MK_FRAC + 2))
+        m.d.comb += mk_diff.eq((makeup << MK_FRAC) - mk)
+        mk_n = Signal(signed(13 + MK_FRAC))
+        m.d.comb += mk_n.eq(mk + Mux(mk_diff > 0, (mk_diff + ((1 << MK_SHIFT) - 1)) >> MK_SHIFT,
+                                     mk_diff >> MK_SHIFT))
         m.d.comb += erd.addr.eq(g[:8])
         oct_i = Signal(signed(8))
         m.d.comb += oct_i.eq(g >> 8)
@@ -266,7 +283,7 @@ class DynamicsBank(wiring.Component):
                 m.d.sync += gs.eq(gs + (((pr << 12) + acc) >> 16))
                 m.next = "GAIN"
             with m.State("GAIN"):
-                m.d.sync += g.eq(makeup - (gs >> 8))
+                m.d.sync += [g.eq((mk_n >> MK_FRAC) - (gs >> 8)), mk.eq(mk_n)]
                 m.next = "EXPRD"
             with m.State("EXPRD"):              # table read (sync port)
                 m.next = "EXP"

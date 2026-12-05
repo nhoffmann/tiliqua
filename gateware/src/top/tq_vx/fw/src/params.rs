@@ -205,17 +205,27 @@ impl ParamWriter {
         self.put(vx, P_DLY_LEVEL, v as i32, || pct(v, 32768));
         let v = on(e.freeze.value);
         self.put(vx, P_DLY_FREEZE, v, || v);
+        let v = e.in1.value as i32;
+        self.put(vx, P_DTIME_MODE, v, || v);
+        let v = e.cv_min.value as u32;
+        self.put(vx, P_DTIME_T_MIN, v as i32, || ms_samples(v).clamp(1, (1 << 20) - 1));
+        let v = e.cv_max.value as u32;
+        self.put(vx, P_DTIME_T_MAX, v as i32, || ms_samples(v).clamp(1, (1 << 20) - 1));
+        let v = e.ratio.value as i32;
+        self.put(vx, P_DTIME_RATIO, v, || v);
 
         // Output: level, limiter (inf:1, instant attack)
         let u = &o.out;
+        // master level = the limiter's makeup (log domain, slewed in gateware):
+        // log2(level) in Q8 octaves, 0 -> -16 octaves (silent)
         let v = u.level.value as i32;
-        self.put(vx, P_OUT_LEVEL, v, || v);
+        self.put(vx, P_LIM_MAKEUP, v, || if v <= 0 { -4096 } else {
+            ((v as f32 / 32768.0).log2() * OCT).round() as i32 });
         let v = u.ceiling.value as i32;
         self.put(vx, P_LIM_THRESHOLD, v, || db_to_lg(v as f32 / 10.0));
         self.put(vx, P_LIM_SLOPE, 256, || 256);
         self.put(vx, P_LIM_ATTACK, INSTANT, || INSTANT);
         let v = u.release.value as u32;
         self.put(vx, P_LIM_RELEASE, v as i32, || coef_for_ms(v));
-        self.put(vx, P_LIM_MAKEUP, 0, || 0);
     }
 }

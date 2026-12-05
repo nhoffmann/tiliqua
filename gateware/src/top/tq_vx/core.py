@@ -4,7 +4,7 @@ TQ-VX audio core (phase 4, step 1): the phase 2 blocks as one chain.
 
     in0 (mic) -> gate -> compressor -> drive -+-> dry ---------------+
                                               +-> vocoder (voice)    +-> mix -> capture -> delay
-    carrier (internal, or in2 with car_src) -> vocoder (carrier) ----+       -> master level -> limiter -> out3
+    carrier (internal, or in2 with car_src) -> vocoder (carrier) ----+       -> limiter (makeup = master level) -> out3
 
     out0 = carrier, out1 = vocal envelope CV (0 .. 5 V), out2 = gate CV (5 V
     while the gate is open).
@@ -35,6 +35,7 @@ from top.tq_vx.capture import Capture
 from top.tq_vx.carrier import N_VOICES, Carrier
 from top.tq_vx.delay import DigitalDelay
 from top.tq_vx.drive import Drive
+from top.tq_vx.dtime import DelayTimeCtl
 from top.tq_vx.dynamics import COMP_DEFAULTS, LIMIT_DEFAULTS, PARAMS as DYN_PARAMS, DynamicsBank
 from top.tq_vx.gate import NoiseGate
 from top.tq_vx.midi_in import VxMidi
@@ -65,7 +66,7 @@ class VxCore(wiring.Component):
     param: In(stream.Signature(ParamWrite))
     bus: Out(wishbone.Signature(addr_width=22, data_width=32, granularity=8, features={"bte", "cti"}))
 
-    TAPS = ("gate", "comp", "drive", "voc", "mix", "cap", "dly", "master", "gr0", "gr1")
+    TAPS = ("gate", "comp", "drive", "voc", "mix", "cap", "dly", "gr0", "gr1")
 
     def __init__(self, overrides=None, debug_taps=None):
         """``overrides``: {param name: initial value} instead of the block
@@ -83,9 +84,9 @@ class VxCore(wiring.Component):
         self.mix = Mix(2, [ONE, ONE])                              # dry, vocoder
         self.capture = Capture(buf=CAPTURE_LEN, base=CAPTURE_BASE)
         self.delay = DigitalDelay(max_delay=DELAY_LEN, base=DELAY_BASE)
-        self.master = Mix(1, [ONE])
         self.car_src = Signal(init=0, name="car_src")             # 0 internal carrier, 1 in2
         self.midi = VxMidi()
+        self.dtime = DelayTimeCtl()                                # in1 -> delay time
         # held performance-octave keys (bit = note % 12), for the momentary actions
         self.fx_keys = self.midi.fx_keys
         super().__init__()
@@ -113,15 +114,15 @@ class VxCore(wiring.Component):
         block("mix", self.mix, rename={"level0": "dry", "level1": "voc"})
         block("cap", self.capture)
         block("dly", self.delay)
-        block("out", self.master, rename={"level0": "level"})
+        block("dtime", self.dtime)
         block("lim", self.dyn, [f"{k}_1" for k in DYN_PARAMS], {f"{k}_1": k for k in DYN_PARAMS})
         assert len(t) <= 256
         return t
 
     def elaborate(self, platform):
         m = Module()
-        for name in ("midi", "gate", "dyn", "drive", "carrier", "vocoder", "mix", "capture", "delay",
-                     "master"):
+        for name in ("midi", "dtime", "gate", "dyn", "drive", "carrier", "vocoder", "mix", "capture",
+                     "delay"):
             m.submodules[name] = getattr(self, name)
 
         # parameter registers
@@ -143,6 +144,18 @@ class VxCore(wiring.Component):
         m.d.comb += pclk.tick.eq(self.i.valid & self.i.ready)
         lengths = sync_lengths(m, pclk.period, pclk.valid, regs["gate_chop_period"])
         eff = apply_overrides(m, self.fx_keys, {p: regs[p] for p in overridden_params()}, lengths)
+
+        # delay time from in1 (CV / gate clock / MIDI clock), else the menu time
+        dt = self.dtime
+        m.d.comb += [
+            dt.tick.eq(self.i.valid & self.i.ready),
+            dt.cv.eq(self.i.payload[1].as_value().as_signed()),
+            dt.midi_period.eq(pclk.period),
+            dt.midi_valid.eq(pclk.valid),
+        ]
+        dly_t = Signal.like(regs["dly_time"], name="eff_dly_time")
+        m.d.comb += dly_t.eq(Mux(dt.valid, dt.time, regs["dly_time"]))
+        eff["dly_time"] = dly_t
         for name, port in table:
             m.d.comb += port.eq(eff.get(name, regs[name]))
 
@@ -154,7 +167,7 @@ class VxCore(wiring.Component):
         wiring.connect(m, arb.bus, wiring.flipped(self.bus))
 
         g, dyn, d, car, v = self.gate, self.dyn, self.drive, self.carrier, self.vocoder
-        mx, cap, dl, ms = self.mix, self.capture, self.delay, self.master
+        mx, cap, dl = self.mix, self.capture, self.delay
 
         # input frame: forks to the gate (in0) and the carrier tick; in2 kept
         # for the external carrier
@@ -196,20 +209,18 @@ class VxCore(wiring.Component):
         ]
         wiring.connect(m, mx.o, cap.i)
         wiring.connect(m, cap.o, dl.i)
+        # the limiter's (slewed) makeup is the master level
         m.d.comb += [
-            ms.i.valid.eq(dl.o.valid),
-            dl.o.ready.eq(ms.i.ready),
-            ms.i.payload[0].eq(dl.o.payload[0]),
-            dyn.i_1.valid.eq(ms.o.valid),
-            ms.o.ready.eq(dyn.i_1.ready),
-            dyn.i_1.payload.eq(ms.o.payload[0]),
+            dyn.i_1.valid.eq(dl.o.valid),
+            dl.o.ready.eq(dyn.i_1.ready),
+            dyn.i_1.payload.eq(dl.o.payload[0]),
         ]
 
         # debug taps
         taps = {}
         for name, strm, lane in (("gate", g.o, None), ("comp", dyn.o_0, None), ("drive", d.o, None),
                                  ("voc", v.o, 0), ("mix", mx.o, 0), ("cap", cap.o, 0),
-                                 ("dly", dl.o, 0), ("master", ms.o, 0)):
+                                 ("dly", dl.o, 0)):
             if name in self.debug_taps:
                 r = Signal(signed(16), name=f"tap_{name}")
                 val = strm.payload.as_value() if lane is None else strm.payload[lane].as_value()
@@ -276,8 +287,6 @@ class ChainModel:
         self.cap = capture.CaptureModel(CAPTURE_LEN)
         self.cap.p.update(sub("cap"))
         self.dly = delay.DelayModel(DELAY_LEN, **sub("dly"))
-        op = sub("out")
-        self.master = mix.MixModel(1, [ONE], **({"level0": op["level"]} if "level" in op else {}))
         self.lim = dynamics.DynamicsModel(dynamics.LIMIT_DEFAULTS, **sub("lim"))
 
     def step(self, frame):
@@ -289,6 +298,5 @@ class ChainModel:
         y = self.mix.step([y, v])
         y, _ = self.cap.step(y)
         y, _ = self.dly.step(y)
-        y = self.master.step([y])
         y, _ = self.lim.step(y)
         return y, in2

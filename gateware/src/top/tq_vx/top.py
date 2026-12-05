@@ -9,7 +9,7 @@ TQ-VX: live vocal chain.
               Audio / CV
            ┌────┐
            │in0 │◄─ mic (via external preamp)
-           │in1 │◄─ delay time CV (not used yet)
+           │in1 │◄─ delay time: CV or clock (DELAY in1)
            │in2 │◄─ external carrier (CARRIER source in2)
            │in3 │◄─ CV (not used yet)
            └────┘
@@ -35,7 +35,8 @@ FX octave (MIDI page) is reserved for performance keys. CC 7 = out level.
         VOCODER  level sibilance attack release shift rotate freeze
         MIX      dry vocoder
         STUTTER  hold mode length speed
-        DELAY    time feedback (to 200%: runaway) level freeze
+        DELAY    time feedback (to 200%: runaway) level freeze,
+                 in1 (menu/cv/clock/midi) cv-min cv-max ratio
         OUT      level, limiter ceiling / release
         MIDI     channel fx-octave bend-range
         MISC     cc-highlight serial-debug save-opts wipe-opts

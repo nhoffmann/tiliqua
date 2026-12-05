@@ -332,22 +332,27 @@ class Vocoder(wiring.Component):
         m.d.comb += [ps.eq(p_r >> COEF_FRAC), ps15.eq(p_r >> 15)]
 
         # one shared saturating adder: every state-variable update is
-        # ``target = sat(sa + sb)`` with the operands chosen by the FSM state
-        sa = Signal(signed(STATE_W + 8))
-        sb = Signal(signed(STATE_W + 8))
-        s_out = sat(None, sa + sb)
+        # ``target = sat(so + k * ps)``, k = 1 or 2 (0 for ``other`` alone is not
+        # used). ``so`` / k are registered in the multiply state (the other operand
+        # is already final then), so no operand mux sits in front of the adder
+        so = Signal(signed(STATE_W + 1))
+        k2 = Signal()
+        s_out = sat(None, so + Mux(k2, ps << 1, ps))
 
-        def sadd(target, a, b):
+        def sadd(target, other, k):
+            def prep():
+                m.d.sync += [so.eq(other), k2.eq(k == 2)]
+
             def consume():
-                m.d.comb += [sa.eq(a), sb.eq(b)]
                 m.d.sync += target.eq(s_out)
+            consume.prep = prep
             return consume
 
         def stage_ops(x_in, lp, bp, f, q):
             return [
-                (f, bp, sadd(lp, lp, ps)),
-                (q, x_in - bp, sadd(hp, ps, -lp)),
-                (f, hp, sadd(bp, bp, ps)),
+                (f, bp, sadd(lp, lp, 1)),
+                (q, x_in - bp, sadd(hp, -lp, 1)),
+                (f, hp, sadd(bp, bp, 1)),
             ]
 
         def path_ops(x_in):
@@ -362,11 +367,12 @@ class Vocoder(wiring.Component):
         frozen = Signal()
         m.d.comb += frozen.eq(self.freeze | self.freeze_mask.bit_select(band, 1))
 
-        env_add = sadd(env, env, ps)
+        env_add = sadd(env, env, 1)
 
         def env_consume():
             with m.If(~frozen):
                 env_add()
+        env_consume.prep = env_add.prep
 
         # the band filters are the same for both passes: one program on the
         # pass's input, then the voice (envelope) or carrier (gain, VCA) tail
@@ -375,7 +381,7 @@ class Vocoder(wiring.Component):
         path_prog = path_ops(xin)
         voice_prog = [(k_env, rect_s - env, env_consume)]
         car_prog = [
-            (GAIN_SLEW, esrc - gain, sadd(gain, gain, ps)),
+            (GAIN_SLEW, esrc - gain, sadd(gain, gain, 1)),
             (gain >> VCA_SHIFT, st["bp2"] >> VCA_SHIFT,
              lambda: m.d.sync.__iadd__(acc.eq(acc + p_r))),
         ]
@@ -384,17 +390,18 @@ class Vocoder(wiring.Component):
             def c_v():
                 m.d.sync += tmp_v.eq(x_in - ps15 - s2)
 
-            s1_add = sadd(s1, s1, 2 * ps)
+            s1_add = sadd(s1, s1, 2)
 
             def c_t():
                 s1_add()
                 m.d.sync += bpt.eq(ps + s1)
+            c_t.prep = s1_add.prep
 
             return [
                 (c1, s1, c_v),
-                (a0, tmp_v, sadd(hp, ps, 0)),
+                (a0, tmp_v, sadd(hp, 0, 1)),
                 (g, hp, c_t),
-                (g, bpt, sadd(s2, s2, 2 * ps)),
+                (g, bpt, sadd(s2, s2, 2)),
             ]
 
         sib_prog = (tpt_ops(xm, sib["s1a"], sib["s2a"], *SIB_STAGES[0])
@@ -437,6 +444,8 @@ class Vocoder(wiring.Component):
                     m.d.sync += [a_r.eq(a), b_r.eq(b)]
                     m.next = f"{prefix}{k}_M"
                 with m.State(f"{prefix}{k}_M"):
+                    if hasattr(consume, "prep"):
+                        consume.prep()
                     m.next = f"{prefix}{k}_C"
                 with m.State(f"{prefix}{k}_C"):
                     consume()

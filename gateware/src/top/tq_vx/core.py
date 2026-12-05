@@ -2,9 +2,9 @@
 """
 TQ-VX audio core (phase 4, step 1): the phase 2 blocks as one chain.
 
-    in0 (mic) -> gate -> compressor -> drive -+-> dry ---------------+
-                                              +-> vocoder (voice)    +-> mix -> capture -> delay
-    carrier (internal, or in2 with car_src) -> vocoder (carrier) ----+       -> limiter (makeup = master level) -> out3
+    in0 (mic) -> gate -> compressor -> drive -> vocoder (voice; out0 = vocoder + dry mix)
+    carrier (internal, or in2 with car_src) -> vocoder (carrier)
+        -> capture -> delay -> limiter (makeup = master level) -> out3
 
     out0 = carrier, out1 = vocal envelope CV (0 .. 5 V), out2 = gate CV (5 V
     while the gate is open).
@@ -39,7 +39,6 @@ from top.tq_vx.dtime import DelayTimeCtl
 from top.tq_vx.dynamics import COMP_DEFAULTS, LIMIT_DEFAULTS, PARAMS as DYN_PARAMS, DynamicsBank
 from top.tq_vx.gate import NoiseGate
 from top.tq_vx.midi_in import VxMidi
-from top.tq_vx.mix import ONE, Mix
 from top.tq_vx.perf import PerfClock, apply_overrides, overridden_params, sync_lengths
 from top.tq_vx.vocoder import Vocoder
 
@@ -66,7 +65,7 @@ class VxCore(wiring.Component):
     param: In(stream.Signature(ParamWrite))
     bus: Out(wishbone.Signature(addr_width=22, data_width=32, granularity=8, features={"bte", "cti"}))
 
-    TAPS = ("gate", "comp", "drive", "voc", "mix", "cap", "dly", "gr0", "gr1")
+    TAPS = ("gate", "comp", "drive", "voc", "cap", "dly", "gr0", "gr1")
 
     def __init__(self, overrides=None, debug_taps=None):
         """``overrides``: {param name: initial value} instead of the block
@@ -81,7 +80,6 @@ class VxCore(wiring.Component):
         self.drive = Drive()
         self.carrier = Carrier()
         self.vocoder = Vocoder()
-        self.mix = Mix(2, [ONE, ONE])                              # dry, vocoder
         self.capture = Capture(buf=CAPTURE_LEN, base=CAPTURE_BASE)
         self.delay = DigitalDelay(max_delay=DELAY_LEN, base=DELAY_BASE)
         self.car_src = Signal(init=0, name="car_src")             # 0 internal carrier, 1 in2
@@ -111,7 +109,6 @@ class VxCore(wiring.Component):
         block("car", self.carrier)
         t.append(("car_src", self.car_src))
         block("voc", self.vocoder)
-        block("mix", self.mix, rename={"level0": "dry", "level1": "voc"})
         block("cap", self.capture)
         block("dly", self.delay)
         block("dtime", self.dtime)
@@ -121,7 +118,7 @@ class VxCore(wiring.Component):
 
     def elaborate(self, platform):
         m = Module()
-        for name in ("midi", "dtime", "gate", "dyn", "drive", "carrier", "vocoder", "mix", "capture",
+        for name in ("midi", "dtime", "gate", "dyn", "drive", "carrier", "vocoder", "capture",
                      "delay"):
             m.submodules[name] = getattr(self, name)
 
@@ -167,7 +164,7 @@ class VxCore(wiring.Component):
         wiring.connect(m, arb.bus, wiring.flipped(self.bus))
 
         g, dyn, d, car, v = self.gate, self.dyn, self.drive, self.carrier, self.vocoder
-        mx, cap, dl = self.mix, self.capture, self.delay
+        cap, dl = self.capture, self.delay
 
         # input frame: forks to the gate (in0) and the carrier tick; in2 kept
         # for the external carrier
@@ -184,12 +181,11 @@ class VxCore(wiring.Component):
         wiring.connect(m, g.o, dyn.i_0)
         wiring.connect(m, dyn.o_0, d.i)
 
-        # drive output + carrier join into the vocoder; the dry sample and the
-        # carrier sample are held for the mix / out0
+        # drive output + carrier join into the vocoder; the carrier sample is
+        # held for out0
         carrier_s = Signal(signed(16))
         car_sel = Signal(signed(16))
         m.d.comb += car_sel.eq(Mux(self.car_src, in2, car.o.payload.as_value().as_signed()))
-        dry = Signal(signed(16))
         m.d.comb += [
             v.i.valid.eq(d.o.valid & car.o.valid),
             d.o.ready.eq(v.i.ready & car.o.valid),
@@ -198,16 +194,10 @@ class VxCore(wiring.Component):
             v.i.payload[1].as_value().eq(car_sel),
         ]
         with m.If(v.i.valid & v.i.ready):
-            m.d.sync += [dry.eq(d.o.payload.as_value().as_signed()), carrier_s.eq(car_sel)]
+            m.d.sync += carrier_s.eq(car_sel)
 
-        # dry + vocoder
-        m.d.comb += [
-            mx.i.valid.eq(v.o.valid),
-            v.o.ready.eq(mx.i.ready),
-            mx.i.payload[0].as_value().eq(dry),
-            mx.i.payload[1].eq(v.o.payload[0]),
-        ]
-        wiring.connect(m, mx.o, cap.i)
+        # the vocoder's out0 is already the dry + vocoder mix (voc_dry_level)
+        wiring.connect(m, v.o, cap.i)
         wiring.connect(m, cap.o, dl.i)
         # the limiter's (slewed) makeup is the master level
         m.d.comb += [
@@ -219,7 +209,7 @@ class VxCore(wiring.Component):
         # debug taps
         taps = {}
         for name, strm, lane in (("gate", g.o, None), ("comp", dyn.o_0, None), ("drive", d.o, None),
-                                 ("voc", v.o, 0), ("mix", mx.o, 0), ("cap", cap.o, 0),
+                                 ("voc", v.o, 0), ("cap", cap.o, 0),
                                  ("dly", dl.o, 0)):
             if name in self.debug_taps:
                 r = Signal(signed(16), name=f"tap_{name}")
@@ -268,7 +258,7 @@ class ChainModel:
     ``car_src`` = 1 (carrier from in2)."""
 
     def __init__(self, params=None):
-        from top.tq_vx import capture, delay, drive, dynamics, gate, mix, vocoder
+        from top.tq_vx import capture, delay, drive, dynamics, gate, vocoder
         self.p = dict(params or {})
         assert self.p.get("car_src", 0) == 1, "ChainModel needs the external carrier (car_src = 1)"
 
@@ -281,9 +271,6 @@ class ChainModel:
         self.drive = drive.DriveModel(**sub("drive"))
         self.voc = vocoder.VocoderModel()
         self.voc.p.update(sub("voc"))
-        mp = sub("mix")
-        self.mix = mix.MixModel(2, [ONE, ONE], **{f"level{i}": mp[k] for i, k in enumerate(("dry", "voc"))
-                                                   if k in mp})
         self.cap = capture.CaptureModel(CAPTURE_LEN)
         self.cap.p.update(sub("cap"))
         self.dly = delay.DelayModel(DELAY_LEN, **sub("dly"))
@@ -294,8 +281,7 @@ class ChainModel:
         y, _, _ = self.gate.step(x)
         y, _ = self.comp.step(y)
         y = self.drive.step(y)
-        v, _, _ = self.voc.step(y, in2)
-        y = self.mix.step([y, v])
+        y, _, _ = self.voc.step(y, in2)
         y, _ = self.cap.step(y)
         y, _ = self.dly.step(y)
         y, _ = self.lim.step(y)

@@ -15,7 +15,7 @@ from top.tq_vx.perf import (ACTIONS, CLOCK_TIMEOUT, PerfClock, apply_overrides, 
 
 WIDTHS = {"cap_active": 1, "cap_length": 20, "cap_mode": 1, "dly_freeze": 1, "drive_bits": 5,
           "drive_decimate": 8, "drive_drive": 16, "drive_mode": 3, "gate_chop": 1,
-          "gate_chop_period": 17, "mix_dry": 17, "voc_freeze": 1}
+          "gate_chop_period": 17, "voc_dry_level": 16, "voc_freeze": 1}
 
 
 class Overrides(Elaboratable):
@@ -72,7 +72,7 @@ class PerfTests(unittest.TestCase):
         m = perf_model(1 << 3 | 1 << 1, {"cap_active": 0, "cap_mode": 0, "cap_length": 7},
                        {"s32": 1, "s16": 2, "s4": 8})
         self.assertEqual(m, {"cap_active": 1, "cap_mode": 1, "cap_length": 8})     # D# wins over C#
-        self.assertEqual(perf_model(1 << 7, {"mix_dry": 32768}, {})["mix_dry"], 0)
+        self.assertEqual(perf_model(1 << 7, {"voc_dry_level": 16384}, {})["voc_dry_level"], 0)
         self.assertNotIn(8, ACTIONS)          # G# free (tape stop deferred)
 
     def test_clock_follower(self):

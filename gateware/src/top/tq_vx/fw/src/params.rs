@@ -160,10 +160,12 @@ impl ParamWriter {
 
         // Vocoder
         let w = &o.vocoder;
-        let v = w.level.value;
-        self.put(vx, P_VOC_LEVEL, v as i32, || pct(v, 22000).min(65535));
-        let v = w.sibilance.value;
-        self.put(vx, P_VOC_SIB_LEVEL, v as i32, || pct(v, 36000).min(65535));
+        // vocoder level x MIX vocoder (the vocoder output is also the mixer)
+        let mv = o.mix.vocoder.value as i32;
+        let v = w.level.value as i32;
+        self.put(vx, P_VOC_LEVEL, (v << 16) | mv, || (22000 * v / 100 * mv / 100).min(65535));
+        let v = w.sibilance.value as i32;
+        self.put(vx, P_VOC_SIB_LEVEL, (v << 16) | mv, || (36000 * v / 100 * mv / 100).min(65535));
         let v = w.attack.value as u32;
         self.put(vx, P_VOC_ENV_ATK, v as i32, || coef_for_ms(v).min(65535));
         let v = w.release.value as u32;
@@ -177,11 +179,9 @@ impl ParamWriter {
         self.put(vx, P_VOC_FREEZE_MASK, 0, || 0);
         self.put(vx, P_VOC_MUTE_MASK, 0, || 0);
 
-        // Mix
+        // Mix: dry voice into the vocoder output (Q14)
         let v = o.mix.dry.value;
-        self.put(vx, P_MIX_DRY, v as i32, || pct(v, 32768));
-        let v = o.mix.vocoder.value;
-        self.put(vx, P_MIX_VOC, v as i32, || pct(v, 32768));
+        self.put(vx, P_VOC_DRY_LEVEL, v as i32, || pct(v, 16384).min(65535));
 
         // Stutter (capture buffer); performance keys come in step 4
         let s = &o.stutter;

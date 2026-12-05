@@ -19,7 +19,7 @@ freeze fades, vocoder freeze holds, gate chop edges).
     E    distortion boost           drive_drive = x256 (+48 dB)
     F    bitcrush                   drive_mode = crush, drive_bits = 4, drive_decimate = 8
     F#   vocoder band freeze        voc_freeze = 1
-    G    vocoder full wet           mix_dry = 0
+    G    vocoder full wet           voc_dry_level = 0
     G#   (free: tape stop, deferred)
     A    (free: reverb freeze, deferred)
     A#   (free: filter sweep, not built)
@@ -102,7 +102,7 @@ ACTIONS = {
     4: [("drive_drive", 65535)],
     5: [("drive_mode", CRUSH), ("drive_bits", 4), ("drive_decimate", 8)],
     6: [("voc_freeze", 1)],
-    7: [("mix_dry", 0)],
+    7: [("voc_dry_level", 0)],
     11: [("gate_chop", 1), ("gate_chop_period", "s16")],
 }
 

@@ -39,7 +39,7 @@ class TableTests(unittest.TestCase):
         self.assertLessEqual(len(t), 256)
         self.assertTrue(all(len(p) <= 24 for _, p in t))
         for must in ("gate_threshold", "comp_makeup", "voc_shift", "dly_feedback", "lim_threshold",
-                     "mix_dry", "lim_makeup", "car_src"):
+                     "voc_dry_level", "lim_makeup", "car_src"):
             self.assertIn(must, names)
 
 
@@ -56,7 +56,7 @@ class ChainTests(unittest.TestCase):
         params = dict(car_src=1, dly_level=0, cap_active=0,
                       gate_threshold=300, comp_slope=230, comp_makeup=400,
                       drive_mode=2, drive_drive=16 << 8, voc_shift=2,
-                      mix_dry=20000, mix_voc=60000, lim_makeup=-80)
+                      voc_dry_level=10000, voc_level=40000, lim_makeup=-80)
         y, rec = block_render.render("top.tq_vx.core:VxCore", frames.astype(np.int16),
                                      kwargs=dict(overrides=params))
         self.assertEqual(len(rec), n)

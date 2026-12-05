@@ -43,8 +43,11 @@ rises towards Nyquist, +13 dB per stage at 6 kHz, so it is not used here)::
     u  = (g * (t + s1_old)) >> 16;  s2 += 2 u
 
 Output: ``voc = clamp18(acc >> VOC_SHIFT)``, ``sib = clamp18(hp2 >> SIB_SHIFT)``,
-``y = clamp16((voc * level + sib * sib_level) >> 14)`` (``level``,
-``sib_level`` Q14).
+``y = clamp16((voc * level + sib * sib_level + x * dry_level) >> 14)``
+(``level``, ``sib_level``, ``dry_level`` Q14; ``x`` = the voice input, raw):
+the vocoder is also the dry / vocoder mixer of the chain. The three levels
+are slewed per sample (one-pole 64 samples, steps rounded away from zero, as
+``mix.py`` / ``drive.py``), so level moves never zipper.
 
 Lanes: in0 = voice (modulator), in1 = carrier; out0 = vocoder, out1 = sibilance
 path alone, out2 = band-sum alone (both after their gains), out3 = 0.
@@ -63,6 +66,8 @@ from amaranth.lib.memory import Memory
 from amaranth.lib.wiring import In, Out
 
 from tiliqua.dsp import ASQ
+
+from top.tq_vx.slew import SharedSlew
 
 FS = 48000
 N_BANDS = 16
@@ -84,7 +89,18 @@ L18, H18 = -(1 << 17), (1 << 17) - 1
 DEFAULTS = dict(level=22000, sib_level=36000,      # level ~ voice RMS, sibilance 6 dB under the band sum (corpus-calibrated)
                 env_atk=136, env_rel=136,           # Q16 one-pole coefficients: 136 = 10 ms, 65535 = instant, 1 = ~1.4 s
                 shift=0, rotate=0,                  # band shift: carrier band b <- voice band b - shift
-                freeze=0, freeze_mask=0, mute_mask=0)
+                freeze=0, freeze_mask=0, mute_mask=0,
+                dry_level=0)                        # Q14: dry voice mixed into out0
+LEVELS = ("level", "sib_level", "dry_level")         # slewed
+SLEW_SHIFT = 6
+SLEW_FRAC = 6
+
+
+def _slew(acc, target):
+    diff = (target << SLEW_FRAC) - acc
+    if diff > 0:
+        return acc + ((diff + (1 << SLEW_SHIFT) - 1) >> SLEW_SHIFT)
+    return acc + (diff >> SLEW_SHIFT)
 
 
 def env_coef_for_ms(ms):
@@ -175,6 +191,7 @@ class VocoderModel:
         self.g = z()                      # carrier band VCA gains
         self.sib = [0, 0, 0, 0]          # s1, s2 of the two TPT stages
         self.p = dict(DEFAULTS)
+        self.lv = {k: DEFAULTS[k] << SLEW_FRAC for k in LEVELS}
 
     def _path(self, st, x):
         lp1, _, bp1 = stage(x, st[0], st[1], self.f, self.q)
@@ -185,6 +202,9 @@ class VocoderModel:
     def step(self, x_mod, x_car, **params):
         p = self.p
         p.update(params)
+        for k in LEVELS:
+            self.lv[k] = _slew(self.lv[k], p[k])
+        lv = {k: self.lv[k] >> SLEW_FRAC for k in LEVELS}
         n = len(self.f)
         xm = np.int64(x_mod) << IN_SHIFT
         xc = np.int64(x_car) << IN_SHIFT
@@ -211,10 +231,11 @@ class VocoderModel:
         hp2, s[2], s[3] = tpt_hp(hp1, s[2], s[3], *SIB_STAGES[1])
         voc = min(max(acc >> VOC_SHIFT, L18), H18)
         sib = min(max(int(hp2) >> SIB_SHIFT, L18), H18)
-        a = voc * p["level"]
-        b = sib * p["sib_level"]
+        a = voc * lv["level"]
+        b = sib * lv["sib_level"]
+        d = int(x_mod) * lv["dry_level"]
         clamp = lambda v: min(max(v >> 14, LO), HI)
-        return clamp(a + b), clamp(b), clamp(a)
+        return clamp(a + b + d), clamp(b), clamp(a)
 
 
 def vocoder_model(x_mod, x_car, **params):
@@ -248,6 +269,7 @@ class Vocoder(wiring.Component):
     freeze: In(1, init=DEFAULTS["freeze"])
     freeze_mask: In(unsigned(16), init=DEFAULTS["freeze_mask"])
     mute_mask: In(unsigned(16), init=DEFAULTS["mute_mask"])
+    dry_level: In(unsigned(16), init=DEFAULTS["dry_level"])
 
     def __init__(self, n=N_BANDS):
         assert n == 16, "band index / masks are 4 / 16 bits"
@@ -284,6 +306,10 @@ class Vocoder(wiring.Component):
         acc = Signal(signed(40))
         ya = Signal(signed(36))
         yb = Signal(signed(36))
+        yd = Signal(signed(36))
+        x_dry = Signal(signed(16))
+        slew = SharedSlew(m, SLEW_FRAC, SLEW_SHIFT)
+        lv = {k: slew.add(k, getattr(self, k), DEFAULTS[k], unsigned(16 + SLEW_FRAC)) for k in LEVELS}
         band = Signal(range(n))
         car = Signal()                                            # 0: voice pass, 1: carrier pass
 
@@ -417,8 +443,9 @@ class Vocoder(wiring.Component):
             sib_o.eq(Mux(sib_raw > H18, H18, Mux(sib_raw < L18, L18, sib_raw))),
         ]
         out_prog = [
-            (self.level, voc, lambda: m.d.sync.__iadd__(ya.eq(p_r))),
-            (self.sib_level, sib_o, lambda: m.d.sync.__iadd__(yb.eq(p_r))),
+            (lv["level"] >> SLEW_FRAC, voc, lambda: m.d.sync.__iadd__(ya.eq(p_r))),
+            (lv["sib_level"] >> SLEW_FRAC, sib_o, lambda: m.d.sync.__iadd__(yb.eq(p_r))),
+            (lv["dry_level"] >> SLEW_FRAC, x_dry, lambda: m.d.sync.__iadd__(yd.eq(p_r))),
         ]
 
         def clamp16(expr):
@@ -431,7 +458,7 @@ class Vocoder(wiring.Component):
                 m.d.comb += s.eq(expr)
             return s
 
-        y0 = clamp16((ya + yb) >> 14)
+        y0 = clamp16((ya + yb + yd) >> 14)
         y1 = clamp16(yb >> 14)
         y2 = clamp16(ya >> 14)
 
@@ -465,9 +492,11 @@ class Vocoder(wiring.Component):
                     m.d.sync += [
                         xm.eq(self.i.payload[0].as_value().as_signed() << IN_SHIFT),
                         xc.eq(self.i.payload[1].as_value().as_signed() << IN_SHIFT),
+                        x_dry.eq(self.i.payload[0].as_value().as_signed()),
                         acc.eq(0), band.eq(0), car.eq(0),
                     ]
-                    m.next = "RD"
+                    m.next = "LV0"
+            slew.emit("LV", "RD")
             with m.State("RD"):                 # sync RAM read of the band's state
                 m.next = "LD"
             with m.State("LD"):

@@ -46,6 +46,8 @@ from amaranth.lib.wiring import In, Out
 from tiliqua.dsp import ASQ
 from tiliqua.dsp.delay_line import DelayLine
 
+from top.tq_vx.slew import SharedSlew
+
 W = 16
 LO, HI = -(1 << 15), (1 << 15) - 1
 ONE = 1 << 15
@@ -157,24 +159,14 @@ class DigitalDelay(wiring.Component):
         m.submodules.delayln = dl = self.delayln
         wiring.connect(m, wiring.flipped(self.bus), dl.bus)
 
-        def slewer(name, target, init):
-            acc = Signal(unsigned(17 + SLEW_FRAC), init=init << SLEW_FRAC, name=f"{name}_acc")
-            diff = Signal(signed(17 + SLEW_FRAC + 2), name=f"{name}_diff")
-            nxt = Signal.like(acc, name=f"{name}_next")
-            m.d.comb += [
-                diff.eq((target << SLEW_FRAC) - acc),
-                nxt.eq(acc + Mux(diff > 0, (diff + ((1 << SLEW_SHIFT) - 1)) >> SLEW_SHIFT,
-                                 diff >> SLEW_SHIFT)),
-            ]
-            return acc, nxt
-
         fb_t = Signal(unsigned(16))
         m.d.comb += fb_t.eq(Mux(self.freeze, ONE, self.feedback))
         lvl_t = Signal(unsigned(16))
         m.d.comb += lvl_t.eq(Mux(self.level > ONE, ONE, self.level))
-        fb_acc, fb_nxt = slewer("fb", fb_t, DEFAULTS["feedback"])
-        feed_acc, feed_nxt = slewer("feed", Mux(self.freeze, 0, ONE), ONE)
-        lvl_acc, lvl_nxt = slewer("lvl", lvl_t, DEFAULTS["level"])
+        slew = SharedSlew(m, SLEW_FRAC, SLEW_SHIFT)
+        fb_acc = slew.add("fb", fb_t, DEFAULTS["feedback"], unsigned(17 + SLEW_FRAC))
+        feed_acc = slew.add("feed", Mux(self.freeze, 0, ONE), ONE, unsigned(17 + SLEW_FRAC))
+        lvl_acc = slew.add("lvl", lvl_t, DEFAULTS["level"], unsigned(17 + SLEW_FRAC))
 
         aw = exact = self.delayln.address_width
         def clamp_time(t):
@@ -195,8 +187,15 @@ class DigitalDelay(wiring.Component):
         wet = Signal(signed(W + 1))
         diff = Signal(signed(W + 1))
         m.d.comb += diff.eq(b - a)
+
+        # one shared multiplier (registered operands and product), used in turn
+        # for the crossfade, the feed / feedback sum and the wet level
+        ma = Signal(signed(18))
+        mb = Signal(signed(18))
+        pr = Signal(signed(36))
+        acc = Signal(signed(36))
         wet_c = Signal(signed(W + 1))
-        m.d.comb += wet_c.eq(Mux(fading, a + ((diff * t) >> XF_BITS), a))
+        m.d.comb += wet_c.eq(Mux(fading, a + (pr >> XF_BITS), a))
 
         fb = Signal(unsigned(17))
         feed = Signal(unsigned(17))
@@ -214,8 +213,11 @@ class DigitalDelay(wiring.Component):
                 m.d.comb += s.eq(expr)
             return s
 
-        w = clamp16((x * feed + wet * fb) >> 15, "w")
-        y = clamp16(x + ((wet * lvl) >> 15), "y")
+        # one clamp, its input chosen by the FSM state
+        cl_in = Signal(signed(40))
+        cl = clamp16(cl_in, "cl")
+        w = Signal(signed(W))
+        y = Signal(signed(W))
         ready = Signal()
         m.d.comb += ready.eq(dl._mem_zeroed)
 
@@ -227,15 +229,13 @@ class DigitalDelay(wiring.Component):
                 with m.If(self.i.valid):
                     m.d.sync += x.eq(self.i.payload[0].as_value().as_signed())
                     with m.If(ready):
-                        m.next = "SLEW"
+                        m.next = "SLEW0"
                     with m.Else():
                         m.next = "BYPASS"
             with m.State("BYPASS"):
                 m.d.sync += out.as_value().eq(Cat(x, Const(0, 48)))
                 m.next = "SEND"
-            with m.State("SLEW"):
-                m.d.sync += [fb_acc.eq(fb_nxt), feed_acc.eq(feed_nxt), lvl_acc.eq(lvl_nxt)]
-                m.next = "SYNC"
+            slew.emit("SLEW", "SYNC")
             with m.State("SYNC"):
                 # The taps address relative to the write pointer: wait until the
                 # previous sample's write has completed (writer idle again), or a
@@ -255,7 +255,7 @@ class DigitalDelay(wiring.Component):
                     with m.If(fading):
                         m.next = "REQ_B"
                     with m.Else():
-                        m.next = "WET"
+                        m.next = "XF_OP"
             with m.State("REQ_B"):
                 m.d.comb += [self.tap_b.i.valid.eq(1), self.tap_b.i.payload.eq(db)]
                 with m.If(self.tap_b.i.ready):
@@ -264,9 +264,35 @@ class DigitalDelay(wiring.Component):
                 m.d.comb += self.tap_b.o.ready.eq(1)
                 with m.If(self.tap_b.o.valid):
                     m.d.sync += b.eq(self.tap_b.o.payload.as_value().as_signed())
-                    m.next = "WET"
+                    m.next = "XF_OP"
+            with m.State("XF_OP"):
+                m.d.sync += [ma.eq(diff), mb.eq(t)]
+                m.next = "XF_MUL"
+            with m.State("XF_MUL"):
+                m.d.sync += pr.eq(ma * mb)
+                m.next = "WET"
             with m.State("WET"):
-                m.d.sync += wet.eq(wet_c)
+                m.d.sync += [wet.eq(wet_c), ma.eq(x), mb.eq(feed)]
+                m.next = "FEED_MUL"
+            with m.State("FEED_MUL"):
+                m.d.sync += pr.eq(ma * mb)
+                m.next = "FB_OP"
+            with m.State("FB_OP"):
+                m.d.sync += [acc.eq(pr), ma.eq(wet), mb.eq(fb)]
+                m.next = "FB_MUL"
+            with m.State("FB_MUL"):
+                m.d.sync += pr.eq(ma * mb)
+                m.next = "W"
+            with m.State("W"):
+                m.d.comb += cl_in.eq((acc + pr) >> 15)
+                m.d.sync += [w.eq(cl), ma.eq(wet), mb.eq(lvl)]
+                m.next = "LVL_MUL"
+            with m.State("LVL_MUL"):
+                m.d.sync += pr.eq(ma * mb)
+                m.next = "Y"
+            with m.State("Y"):
+                m.d.comb += cl_in.eq(x + (pr >> 15))
+                m.d.sync += y.eq(cl)
                 m.next = "WRITE"
             with m.State("WRITE"):
                 m.d.comb += [dl.i.valid.eq(1), dl.i.payload.as_value().eq(w)]

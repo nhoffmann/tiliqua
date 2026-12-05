@@ -39,8 +39,12 @@ import tempfile
 
 import numpy as np
 
-from amaranth import Const, Elaboratable, Module, Signal
+from amaranth import Const, Elaboratable, Module, Signal, unsigned
 from amaranth.back import verilog
+from amaranth.lib import wiring
+from amaranth.lib.memory import Memory
+from amaranth.lib.wiring import In
+from amaranth_soc import wishbone
 
 from top.tq_vx import wavio
 
@@ -50,9 +54,78 @@ BUILD_ROOT = os.path.join("build", "vx_block")
 PERIOD = 1250       # clocks per audio frame: 60 MHz / 48 kHz
 
 
+class SimPSRAM(wiring.Component):
+    """Functional PSRAM model for block renders (after ``tiliqua.test.psram.FakePSRAM``):
+    classic + burst Wishbone with a fixed access latency, ``storage_words`` of
+    storage, addresses wrap. Not timing-accurate: no refresh, no sharing with
+    CPU / video (that is the full-SoC twin's job)."""
+
+    def __init__(self, *, addr_width=22, data_width=32, storage_words=1 << 20, latency_cycles=8):
+        self.latency_cycles = latency_cycles
+        self.storage_words = storage_words
+        super().__init__({"bus": In(wishbone.Signature(
+            addr_width=addr_width, data_width=data_width, granularity=8,
+            features={"cti", "bte"}))})
+
+    def elaborate(self, platform):
+        m = Module()
+        bus = self.bus
+        aw = (self.storage_words - 1).bit_length()
+        m.submodules.memory = memory = Memory(shape=unsigned(len(bus.dat_w)),
+                                              depth=self.storage_words, init=[])
+        wr = memory.write_port(granularity=8)
+        rd = memory.read_port()
+        latency = Signal(range(self.latency_cycles + 1))
+        in_burst = Signal()
+        m.d.comb += [
+            rd.addr.eq(bus.adr[:aw]),
+            wr.addr.eq(bus.adr[:aw]),
+            wr.data.eq(bus.dat_w),
+            bus.dat_r.eq(rd.data),
+        ]
+        m.d.sync += wr.en.eq(0)
+        with m.FSM():
+            with m.State("IDLE"):
+                m.d.sync += [bus.ack.eq(0), latency.eq(0), in_burst.eq(0)]
+                with m.If(bus.cyc & bus.stb):
+                    m.d.sync += in_burst.eq(bus.cti != wishbone.CycleType.CLASSIC)
+                    m.next = "LATENCY"
+            with m.State("LATENCY"):
+                m.d.sync += latency.eq(latency + 1)
+                with m.If(latency == self.latency_cycles - 1):
+                    m.next = "RESPOND"
+            with m.State("RESPOND"):
+                m.d.sync += bus.ack.eq(1)
+                with m.If(bus.we):
+                    m.d.sync += wr.en.eq(bus.sel)
+                with m.If(bus.ack):
+                    m.d.comb += rd.addr.eq(bus.adr[:aw] + 1)
+                with m.If(in_burst):
+                    with m.If(bus.cti == wishbone.CycleType.END_OF_BURST):
+                        m.d.sync += bus.ack.eq(0)
+                        m.next = "IDLE"
+                with m.Else():
+                    m.next = "IDLE"
+        return m
+
+
+def resolve(block, name):
+    """``"levels[3]"`` / ``"drive"`` -> the Value it names (port or attribute)."""
+    attr, _, idx = name.partition("[")
+    target = getattr(block, attr)
+    if idx:
+        target = target[int(idx.rstrip("]"))]
+    v = target.as_value() if hasattr(target, "as_value") else target
+    if not isinstance(v, Signal) and not hasattr(v, "eq"):
+        raise ValueError(f"{type(block).__name__}.{name} is not a signal")
+    return v
+
+
 class BlockWrapper(Elaboratable):
-    """Flat 64-bit stream ports around ``block``; scalar ``In`` ports tied to
-    ``params`` (raw values), every other input port left at 0."""
+    """Flat 64-bit stream ports around ``block``. ``params``: raw values for
+    scalar ``In`` ports or plain signal attributes (``"levels[3]"``); other
+    input ports stay at 0, attributes at their init. A block with a PSRAM
+    ``bus`` gets a ``SimPSRAM``."""
 
     def __init__(self, block, params=None):
         self.block = block
@@ -63,10 +136,8 @@ class BlockWrapper(Elaboratable):
         self.o_payload = Signal(64)
         self.o_valid = Signal()
         self.o_ready = Signal()
-        members = self.block.signature.members
         for name in self.params:
-            if name not in members or not members[name].is_port:
-                raise ValueError(f"{type(block).__name__} has no port {name!r}")
+            resolve(block, name)    # fail early on typos
 
     def ports(self):
         return [self.i_payload, self.i_valid, self.i_ready,
@@ -89,18 +160,32 @@ class BlockWrapper(Elaboratable):
         alive = Signal()
         m.d.sync += alive.eq(~alive)
         for name, value in self.params.items():
-            port = getattr(b, name)
-            v = port.as_value() if hasattr(port, "as_value") else port
+            v = resolve(b, name)
             m.d.comb += v.eq(Const(value, len(v)))
+        if "bus" in b.signature.members:
+            m.submodules.psram = psram = SimPSRAM()
+            wiring.connect(m, b.bus, psram.bus)
         return m
 
 
 def load_core(spec, kwargs=None):
-    """``"module.path:Class"`` -> instance (kwargs passed to the constructor)."""
-    mod, _, cls = spec.partition(":")
-    # some top.py files import their sibling modules directly
-    sys.path.insert(0, os.path.dirname(importlib.util.find_spec(mod).origin))
-    return getattr(importlib.import_module(mod), cls)(**(kwargs or {}))
+    """``"module.path:Class"`` or ``"path/to/file.py:Class"`` -> instance
+    (kwargs passed to the constructor). A file is imported with its own
+    directory on ``sys.path`` (reference clones, e.g. REZO)."""
+    mod, _, cls = spec.rpartition(":")
+    if mod.endswith(".py"):
+        path = os.path.abspath(mod)
+        sys.path.insert(0, os.path.dirname(path))
+        name = "vxref_" + hashlib.sha1(path.encode()).hexdigest()[:8]
+        module_spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(module_spec)
+        sys.modules[name] = module
+        module_spec.loader.exec_module(module)
+    else:
+        # some top.py files import their sibling modules directly
+        sys.path.insert(0, os.path.dirname(importlib.util.find_spec(mod).origin))
+        module = importlib.import_module(mod)
+    return getattr(module, cls)(**(kwargs or {}))
 
 
 def build(core, kwargs=None, params=None, verbose=False):
@@ -143,8 +228,8 @@ def build(core, kwargs=None, params=None, verbose=False):
 def render(core, x, kwargs=None, params=None, period=PERIOD, tail=0, verbose=False):
     """Stream ``x`` (int16, (n, 4)) through ``core``.
 
-    Returns ``(frames, records)``: ``frames`` int16 (n + tail, 4), the last output
-    of each input frame (0 where the block produced nothing); ``records`` the raw
+    Returns ``(frames, records)``: ``frames`` int16 (n + tail, 4), the frame the codec
+    took out of the DAC FIFO in each input frame (0 where it was empty); ``records`` the raw
     output transfers, a structured array with ``lanes`` (4 x int16) and ``stamp``.
     """
     binary = build(core, kwargs, params, verbose)
@@ -174,9 +259,9 @@ def parse_kv(items, conv):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[1])
-    ap.add_argument("--core", required=True, help="module:Class, e.g. top.dsp.top:Vocoder")
+    ap.add_argument("--core", required=True, help="module:Class or file.py:Class, e.g. top.dsp.top:Vocoder")
     ap.add_argument("--kwargs", default="{}", help="constructor kwargs (JSON)")
-    ap.add_argument("--param", action="append", help="name=raw value (scalar In port)")
+    ap.add_argument("--param", action="append", help="name=raw value (In port or signal attribute, e.g. levels[0]=32)")
     ap.add_argument("--cv", action="append", help="inN=volts (constant on a lane)")
     ap.add_argument("--in", dest="inp", required=True, help="48 kHz 16-bit WAV")
     ap.add_argument("--out", required=True, help="output WAV (4 channels)")

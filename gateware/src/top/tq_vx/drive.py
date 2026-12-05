@@ -202,7 +202,9 @@ class Drive(wiring.Component):
         mul_a = Signal(signed(18))
         mul_b = Signal(signed(18))
         prod = Signal(signed(36))
-        m.d.comb += prod.eq(mul_a * mul_b)
+        # registered product: each multiply state sets the operands, its
+        # ``_C`` state consumes the product one clock later (timing)
+        m.d.sync += prod.eq(mul_a * mul_b)
 
         def clamp(sig, val, lo=LO, hi=HI):
             with m.If(val > hi):
@@ -272,6 +274,8 @@ class Drive(wiring.Component):
             slew.emit("SLEW", "PRE", {3: trim_done})
             with m.State("PRE"):
                 m.d.comb += [mul_a.eq(x), mul_b.eq(drive_acc >> SLEW_FRAC)]
+                m.next = "PRE_C"
+            with m.State("PRE_C"):
                 m.d.sync += v.eq(v_next)
                 m.next = "CLAMP"
             with m.State("CLAMP"):
@@ -279,10 +283,14 @@ class Drive(wiring.Component):
                 m.next = "SQ"
             with m.State("SQ"):
                 m.d.comb += [mul_a.eq(u), mul_b.eq(u)]
+                m.next = "SQ_C"
+            with m.State("SQ_C"):
                 m.d.sync += u2.eq(prod >> 15)
                 m.next = "SHAPE"
             with m.State("SHAPE"):
                 m.d.comb += [mul_a.eq(u2), mul_b.eq(u)]      # u3 for soft
+                m.next = "SHAPE_C"
+            with m.State("SHAPE_C"):
                 with m.Switch(mode):
                     with m.Case(SOFT):
                         m.d.sync += sh.eq(soft)
@@ -304,14 +312,20 @@ class Drive(wiring.Component):
                 m.next = "DC"
             with m.State("DC"):
                 m.d.comb += [mul_a.eq(DC_A), mul_b.eq(dc1)]
+                m.next = "DC_C"
+            with m.State("DC_C"):
                 m.d.sync += [dc1.eq(dc_c), sh1.eq(sh), wet.eq(wet_c)]
                 m.next = "MIX"
             with m.State("MIX"):
                 m.d.comb += [mul_a.eq(wet - x), mul_b.eq(mix_acc >> SLEW_FRAC)]
+                m.next = "MIX_C"
+            with m.State("MIX_C"):
                 m.d.sync += z.eq(x + (prod >> MIX_BITS))
                 m.next = "TRIM"
             with m.State("TRIM"):
                 m.d.comb += [mul_a.eq(z), mul_b.eq(trim_acc >> SLEW_FRAC)]
+                m.next = "TRIM_C"
+            with m.State("TRIM_C"):
                 m.d.sync += self.o.payload.as_value().eq(y)
                 m.next = "SEND"
             with m.State("SEND"):

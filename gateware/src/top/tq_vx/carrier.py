@@ -156,12 +156,14 @@ class Carrier(wiring.Component):
 
         sample = Signal(signed(18))
         m.d.comb += sample.eq(osc.o.payload.sample.as_value())
-        term = Signal(signed(20))
-        m.d.comb += term.eq((sample * amp_new) >> 15)
+        # registered operands / products (timing): voice term, then output level
+        smp_r = Signal(signed(18))
+        amp_r = Signal(unsigned(16))
+        term_p = Signal(signed(35))
         acc = Signal(signed(22))
+        last = Signal()
 
         prod = Signal(signed(40))
-        m.d.comb += prod.eq(acc * self.level)
         scaled = Signal(signed(25))
         m.d.comb += scaled.eq(prod >> 15)
 
@@ -174,13 +176,25 @@ class Carrier(wiring.Component):
             with m.State("ACC"):
                 m.d.comb += osc.o.ready.eq(1)
                 with m.If(osc.o.valid):
-                    m.d.sync += [acc.eq(acc + term), idx.eq(idx + 1)]
+                    m.d.sync += [smp_r.eq(sample), amp_r.eq(amp_new), idx.eq(idx + 1),
+                                 last.eq(idx == n - 1)]
                     with m.Switch(idx):
                         for v in range(n):
                             with m.Case(v):
                                 m.d.sync += amps[v].eq(amp_new)
-                    with m.If(idx == n - 1):
-                        m.next = "OUT"
+                    m.next = "ACC_M"
+            with m.State("ACC_M"):
+                m.d.sync += term_p.eq(smp_r * amp_r)
+                m.next = "ACC_C"
+            with m.State("ACC_C"):
+                m.d.sync += acc.eq(acc + (term_p >> 15))
+                with m.If(last):
+                    m.next = "OUT_M"
+                with m.Else():
+                    m.next = "ACC"
+            with m.State("OUT_M"):
+                m.d.sync += prod.eq(acc * self.level)
+                m.next = "OUT"
             with m.State("OUT"):
                 m.d.comb += self.o.valid.eq(1)
                 with m.If(scaled > HI):

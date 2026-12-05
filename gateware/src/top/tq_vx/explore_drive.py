@@ -34,9 +34,9 @@ SETTINGS = [
     ("fold_x2", dict(mode=FOLD, drive=2 << 8)),
     ("fold_x4", dict(mode=FOLD, drive=4 << 8)),
     ("fold_x8", dict(mode=FOLD, drive=8 << 8)),
-    ("crush_6bit", dict(mode=CRUSH, drive=1 << 12, bits=6, decimate=1)),
-    ("crush_4bit_dec4", dict(mode=CRUSH, drive=1 << 12, bits=4, decimate=4)),
-    ("crush_8bit_dec12", dict(mode=CRUSH, drive=1 << 12, bits=8, decimate=12)),
+    ("crush_6bit", dict(mode=CRUSH, drive=1 << 8, bits=6, decimate=1)),
+    ("crush_4bit_dec4", dict(mode=CRUSH, drive=1 << 8, bits=4, decimate=4)),
+    ("crush_8bit_dec12", dict(mode=CRUSH, drive=1 << 8, bits=8, decimate=12)),
 ]
 
 

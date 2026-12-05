@@ -28,8 +28,9 @@ Until the PSRAM is zeroed (``DelayLine`` clears it at boot) the block passes
 ``x`` through and does nothing else; ``ready`` (out3 = 32767) reports when the
 delay runs.
 
-Units: ``time`` samples, ``feedback`` / ``level`` Q15 (32768 = 1.0;
-feedback is capped at ``FB_MAX`` ~ 0.98 outside freeze).
+Units: ``time`` samples, ``feedback`` / ``level`` Q15 (32768 = 1.0).
+``feedback`` is not capped (up to ~2.0): above 1.0 the loop runs away until the
+write clamp saturates it, on purpose.
 
 ``DelayModel`` is the bit-exact reference, ``DigitalDelay`` the block (4 lanes:
 in0 -> out0 = output, out1 = wet, out3 = ready); PSRAM via ``bus``.
@@ -48,12 +49,11 @@ from tiliqua.dsp.delay_line import DelayLine
 W = 16
 LO, HI = -(1 << 15), (1 << 15) - 1
 ONE = 1 << 15
-MAX_DELAY = 1 << 17           # 2.73 s at 48 kHz, 256 KiB of PSRAM
+MAX_DELAY = 1 << 20           # 21.8 s at 48 kHz, 2 MiB of PSRAM
 XF_BITS = 10
 XF = 1 << XF_BITS             # crossfade 1024 samples (21 ms)
 SLEW_SHIFT = 6
 SLEW_FRAC = 6
-FB_MAX = 32112                # ~0.98: feedback below unity outside freeze
 
 DEFAULTS = dict(time=24000, feedback=13107, level=16384, freeze=0)   # 500 ms, 0.4, 0.5
 
@@ -93,7 +93,7 @@ class DelayModel:
         p = self.p
         p.update(params)
         frz = bool(p["freeze"])
-        self.fb = _slew(self.fb, ONE if frz else min(p["feedback"], FB_MAX))
+        self.fb = _slew(self.fb, ONE if frz else p["feedback"])
         self.feed = _slew(self.feed, 0 if frz else ONE)
         self.lvl = _slew(self.lvl, min(p["level"], ONE))
         fb, feed, lvl = self.fb >> SLEW_FRAC, self.feed >> SLEW_FRAC, self.lvl >> SLEW_FRAC
@@ -137,7 +137,7 @@ class DigitalDelay(wiring.Component):
     o: Out(stream.Signature(data.ArrayLayout(ASQ, 4)))
     bus: Out(wishbone.Signature(addr_width=22, data_width=32, granularity=8, features={"bte", "cti"}))
 
-    time: In(unsigned(18), init=DEFAULTS["time"])
+    time: In(unsigned(21), init=DEFAULTS["time"])
     feedback: In(unsigned(16), init=DEFAULTS["feedback"])
     level: In(unsigned(16), init=DEFAULTS["level"])
     freeze: In(1, init=DEFAULTS["freeze"])
@@ -169,7 +169,7 @@ class DigitalDelay(wiring.Component):
             return acc, nxt
 
         fb_t = Signal(unsigned(16))
-        m.d.comb += fb_t.eq(Mux(self.freeze, ONE, Mux(self.feedback > FB_MAX, FB_MAX, self.feedback)))
+        m.d.comb += fb_t.eq(Mux(self.freeze, ONE, self.feedback))
         lvl_t = Signal(unsigned(16))
         m.d.comb += lvl_t.eq(Mux(self.level > ONE, ONE, self.level))
         fb_acc, fb_nxt = slewer("fb", fb_t, DEFAULTS["feedback"])

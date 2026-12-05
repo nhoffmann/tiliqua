@@ -100,6 +100,15 @@ class ModelTests(unittest.TestCase):
         self.assertTrue(all(b < a for a, b in zip(peaks, peaks[1:])))
         self.assertAlmostEqual(peaks[1] / peaks[0], 0.5, delta=0.03)
 
+    def test_feedback_above_unity_runs_away(self):
+        """Feedback 1.5: echoes grow and saturate at full scale (no cap)."""
+        x = np.zeros(6000, dtype=np.int64)
+        x[100] = 2000
+        y = delay_model(x, 2048, time=300, feedback=49152, level=1 << 15)
+        peaks = [abs(y[100 + 300 * k, 1]) for k in range(1, 8)]
+        self.assertTrue(all(b > a for a, b in zip(peaks, peaks[1:])))
+        self.assertEqual(np.abs(y[:, 1]).max(), 32767)
+
     def test_freeze_loops_exactly(self):
         x = burst_signal(6000)
         sched = [dict() for _ in range(6000)]

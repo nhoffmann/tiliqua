@@ -272,6 +272,10 @@ class VxSoc(TiliquaSoc):
         self.sim_midi_rx    = Signal(init=1)
         self.sim_audio_stb  = Signal()
         self.sim_audio      = Signal(64)    # 4 x ASQ, channel 0 in the low bits
+        # Simulation only: the core's input frame comes from the harness (WAV on
+        # in0, CV on in1..in3), clocked by the codec's own ADC sample strobe.
+        self.sim_audio_in   = Signal(64)    # 4 x ASQ, channel 0 in the low bits
+        self.sim_adc_stb    = Signal()      # one input frame taken (harness: next frame)
 
         # now we can freeze the memory map
         self.finalize_csr_bridge()
@@ -342,7 +346,15 @@ class VxSoc(TiliquaSoc):
             ]
 
         # audio in / out
-        wiring.connect(m, pmod0.o_cal, core.i)
+        if sim.is_hw(platform):
+            wiring.connect(m, pmod0.o_cal, core.i)
+        else:
+            m.d.comb += [
+                core.i.valid.eq(pmod0.o_cal.valid),
+                pmod0.o_cal.ready.eq(core.i.ready),
+                core.i.payload.as_value().eq(self.sim_audio_in),
+                self.sim_adc_stb.eq(pmod0.o_cal.valid & core.i.ready),
+            ]
         wiring.connect(m, core.o, pmod0.i_cal)
 
         return m
@@ -381,6 +393,8 @@ def vx_sim_ports(fragment):
         "midi_rx":   (fragment.sim_midi_rx,   None),
         "audio_stb": (fragment.sim_audio_stb, None),
         "audio_o":   (fragment.sim_audio,     None),
+        "audio_in":  (fragment.sim_audio_in,  None),
+        "adc_stb":   (fragment.sim_adc_stb,   None),
     })
     return ports
 

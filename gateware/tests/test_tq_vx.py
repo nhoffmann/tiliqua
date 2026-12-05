@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: CERN-OHL-S-2.0
 """Tests for the TQ-VX skeleton core (``top/tq_vx/top.py``, ``VxCore``)."""
 
+import shutil
 import unittest
+
+import numpy as np
 
 from amaranth.sim import Simulator
 
 from tiliqua.dsp import ASQ
 from top.tq_vx.top import VxCore
+from top.tq_vx import block_render, wavio
 
 W = ASQ.as_shape().width
 MASK = (1 << W) - 1
@@ -69,6 +73,37 @@ class VxCoreTests(unittest.TestCase):
     def test_level_rises_exactly(self):
         out = [o[3] for o in run([20000] * 1200, [0] * 2 + [1 << 15] * 1198)]
         self.assertEqual(out[-1], 20000)
+
+
+@unittest.skipUnless(shutil.which("verilator"), "verilator not installed")
+class BlockRenderTests(unittest.TestCase):
+    """Generic block renderer (Verilator) on VxCore and a stock core."""
+
+    def impulse(self, n=2000, at=500, value=20000):
+        x = np.zeros((n, 4), dtype=np.int16)
+        x[at, 0] = value
+        return x
+
+    def test_vxcore_zero_latency_unity(self):
+        x = self.impulse()
+        y, rec = block_render.render("top.tq_vx.top:VxCore", x)
+        self.assertEqual(len(rec), len(x))
+        self.assertTrue(np.array_equal(rec["stamp"], np.arange(len(x))))
+        self.assertEqual(wavio.latency_samples(x[:, 0], y[:, 3]), 0)
+        self.assertTrue(np.array_equal(y[:, 3], x[:, 0]))
+        self.assertEqual(np.count_nonzero(y[:, :3]), 0)
+
+    def test_vxcore_param_level(self):
+        x = np.full((3000, 4), 0, dtype=np.int16)
+        x[:, 0] = 16000
+        y, _ = block_render.render("top.tq_vx.top:VxCore", x, params={"level": 1 << 14})
+        self.assertEqual(y[-1, 3], 8000)
+
+    def test_mirror(self):
+        x = self.impulse()
+        x[:, 1] = 123
+        y, _ = block_render.render("top.dsp.top:Mirror", x)
+        self.assertTrue(np.array_equal(y, x))
 
 
 if __name__ == "__main__":

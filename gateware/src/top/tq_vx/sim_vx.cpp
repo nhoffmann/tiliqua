@@ -4,13 +4,26 @@
 //
 //  - TRS MIDI in: bit-bangs MIDI bytes (31250 baud, 8N1) into the `midi_rx` port,
 //    which feeds the same SerialRx -> MidiDecodeSerial path as on hardware.
+//  - Audio in: the core's input frame comes from the `audio_in` port (the codec
+//    ADC is bypassed; the codec's own frame strobe `adc_stb` still sets the
+//    rate): a WAV on in0 (or in0..in3, one file channel per jack) plus constant
+//    CV volts on the other jacks.
 //  - Audio out: records the core's output stream at the `audio_o` tap (exact
-//    samples handed to the codec, out2 / out3) into a 16-bit stereo WAV (out3 = main out).
+//    samples handed to the codec, out0..out3) into a 16-bit 4-channel WAV
+//    (out3 = main out).
+//
+// Alignment: input frame 0 is presented at the start mark; output recording
+// starts with the first output after input frame 0 was taken. A block without
+// added delay therefore gives out[k] for in[k].
 //
 // Environment (all optional; without them it behaves like sim_soc.cpp, 5 s):
 //   VX_MIDI        text file, one event per line: `<ms> <byte> [<byte> ...]`
 //                    (decimal or 0x hex). Times are relative to the start mark.
-//   VX_AUDIO_OUT   WAV path for out2 / out3, recorded from the start mark.
+//   VX_AUDIO_OUT   WAV path for out0..out3 (4 channels), recorded from the start mark.
+//   VX_AUDIO_IN    48 kHz 16-bit WAV played into in0 (file channel c -> in<c>),
+//                  from the start mark; silence after its end.
+//   VX_CV          constant CV per jack in volts, e.g. `in1=2.5,in3=-1`
+//                  (jacks the WAV doesn't cover; also before the start mark).
 //   VX_DURATION_MS length of the recording / MIDI script after the start mark.
 //   VX_START_DELAY_MS  start mark = firmware boot message + this delay (default 300).
 //   VX_NO_VIDEO    if set: don't write BMP frames (faster, less disk).
@@ -57,21 +70,68 @@ static std::vector<MidiEvent> load_midi(const char* path) {
     return ev;
 }
 
-static void write_wav(const char* path, const std::vector<int16_t>& l,
-                      const std::vector<int16_t>& r, uint32_t fs) {
+// 4-channel 16-bit WAV; `frames` interleaved out0..out3
+static void write_wav(const char* path, const std::vector<int16_t>& frames, uint32_t fs) {
     FILE* f = fopen(path, "wb");
     if (!f) { printf("sim_vx: cannot write %s\n", path); return; }
-    uint32_t n = (uint32_t)l.size(), data = n * 4, riff = 36 + data, fmt_len = 16;
-    uint16_t pcm = 1, ch = 2, bits = 16, align = 4;
-    uint32_t rate = fs, bps = fs * 4;
+    const uint16_t ch = 4;
+    uint32_t n = (uint32_t)(frames.size() / ch), data = n * 2 * ch, riff = 36 + data, fmt_len = 16;
+    uint16_t pcm = 1, bits = 16, align = 2 * ch;
+    uint32_t rate = fs, bps = fs * align;
     fwrite("RIFF", 1, 4, f); fwrite(&riff, 4, 1, f); fwrite("WAVE", 1, 4, f);
     fwrite("fmt ", 1, 4, f); fwrite(&fmt_len, 4, 1, f); fwrite(&pcm, 2, 1, f);
     fwrite(&ch, 2, 1, f); fwrite(&rate, 4, 1, f); fwrite(&bps, 4, 1, f);
     fwrite(&align, 2, 1, f); fwrite(&bits, 2, 1, f);
     fwrite("data", 1, 4, f); fwrite(&data, 4, 1, f);
-    for (uint32_t i = 0; i < n; i++) { fwrite(&l[i], 2, 1, f); fwrite(&r[i], 2, 1, f); }
+    fwrite(frames.data(), 2, frames.size(), f);
     fclose(f);
     printf("sim_vx: wrote %u samples to %s\n", n, path);
+}
+
+// 16-bit PCM WAV -> frames of 4 lanes (file channel c -> lane c). Empty on error.
+static std::vector<int16_t> read_wav(const char* path, uint32_t* fs_out) {
+    std::vector<int16_t> out;
+    std::ifstream f(path, std::ios::binary);
+    if (!f) { printf("sim_vx: cannot read %s\n", path); return out; }
+    char id[4]; uint32_t sz;
+    f.read(id, 4); f.read((char*)&sz, 4); f.read(id, 4);
+    uint16_t ch = 0, bits = 0; uint32_t fs = 0;
+    while (f.read(id, 4) && f.read((char*)&sz, 4)) {
+        if (!memcmp(id, "fmt ", 4)) {
+            std::vector<char> b(sz); f.read(b.data(), sz);
+            memcpy(&ch, &b[2], 2); memcpy(&fs, &b[4], 4); memcpy(&bits, &b[14], 2);
+        } else if (!memcmp(id, "data", 4)) {
+            if (bits != 16 || ch == 0) { printf("sim_vx: %s: 16-bit PCM expected\n", path); return out; }
+            std::vector<int16_t> raw(sz / 2); f.read((char*)raw.data(), sz);
+            size_t n = raw.size() / ch;
+            out.assign(n * 4, 0);
+            for (size_t i = 0; i < n; i++)
+                for (int c = 0; c < ch && c < 4; c++) out[4 * i + c] = raw[ch * i + c];
+            *fs_out = fs;
+            return out;
+        } else {
+            f.seekg(sz + (sz & 1), std::ios::cur);
+        }
+    }
+    printf("sim_vx: %s: no data chunk\n", path);
+    return out;
+}
+
+// "in1=2.5,in3=-1" -> raw ASQ per lane (+-8.192 V full scale)
+static void parse_cv(const char* s, int16_t cv[4], bool set[4]) {
+    std::string str(s);
+    std::stringstream ss(str);
+    std::string item;
+    while (std::getline(ss, item, ',')) {
+        size_t eq = item.find('=');
+        if (eq == std::string::npos || item.compare(0, 2, "in") != 0) continue;
+        int lane = atoi(item.substr(2, eq - 2).c_str());
+        double v = atof(item.substr(eq + 1).c_str());
+        if (lane < 0 || lane > 3) continue;
+        long raw = lround(v / 8.192 * 32768.0);
+        cv[lane] = (int16_t)std::max(-32768L, std::min(32767L, raw));
+        set[lane] = true;
+    }
 }
 
 int main(int argc, char** argv) {
@@ -84,7 +144,9 @@ int main(int argc, char** argv) {
     const char* dur_env    = getenv("VX_DURATION_MS");
     const char* delay_env  = getenv("VX_START_DELAY_MS");
     const bool  no_video   = getenv("VX_NO_VIDEO") != nullptr;
-    const bool  scripted   = midi_path || audio_path;
+    const char* audio_in_path = getenv("VX_AUDIO_IN");
+    const char* cv_env     = getenv("VX_CV");
+    const bool  scripted   = midi_path || audio_path || audio_in_path;
     const uint64_t duration_ns    = (uint64_t)((dur_env ? atof(dur_env) : 2000.0) * 1e6);
     const uint64_t start_delay_ns = (uint64_t)((delay_env ? atof(delay_env) : 300.0) * 1e6);
 
@@ -93,6 +155,31 @@ int main(int argc, char** argv) {
         midi = load_midi(midi_path);
         printf("sim_vx: %zu MIDI events from %s\n", midi.size(), midi_path);
     }
+
+    std::vector<int16_t> audio_in;   // frames x 4 lanes
+    uint32_t audio_in_fs = 0;
+    if (audio_in_path) {
+        audio_in = read_wav(audio_in_path, &audio_in_fs);
+        if (audio_in.empty()) return 1;
+        if (audio_in_fs != 48000) {
+            printf("sim_vx: %s is %u Hz, 48000 expected\n", audio_in_path, audio_in_fs);
+            return 1;
+        }
+        printf("sim_vx: %zu input frames from %s\n", audio_in.size() / 4, audio_in_path);
+    }
+    int16_t cv[4] = {0, 0, 0, 0};
+    bool cv_set[4] = {false, false, false, false};
+    if (cv_env) parse_cv(cv_env, cv, cv_set);
+    // input frame k (k < 0: before the start mark, CV only)
+    auto in_frame = [&](long k) -> uint64_t {
+        uint64_t v = 0;
+        for (int l = 0; l < 4; l++) {
+            int16_t s = cv_set[l] ? cv[l] : 0;
+            if (k >= 0 && (size_t)(4 * k + l) < audio_in.size() && !cv_set[l]) s = audio_in[4 * k + l];
+            v |= (uint64_t)(uint16_t)s << (16 * l);
+        }
+        return v;
+    };
 
     uint64_t sim_time = 5000e9;     // ps; extended once the start mark is known
     if (scripted) sim_time = 60000e9;   // boot timeout
@@ -108,6 +195,7 @@ int main(int argc, char** argv) {
            SYNC_CLK_HZ, DVI_CLK_HZ, AUDIO_CLK_HZ);
 
     top->midi_rx = 1;   // serial idle
+    top->audio_in = in_frame(-1);
     top->i2s_sdout1 = 0;   // codec ADC data: silent inputs (no jacks patched)
     contextp->timeInc(1);
     top->rst_sync = 1;
@@ -159,7 +247,11 @@ int main(int argc, char** argv) {
     uint16_t tx_frame = 0;      // start + 8 data + stop, LSB first
     int tx_bit = 0;
     uint32_t tx_cycles = 0;
-    std::vector<int16_t> rec_l, rec_r;
+    std::vector<int16_t> rec;       // out0..out3 interleaved
+    bool armed = false;             // input frame 0 presented
+    bool rec_on = false;            // input frame 0 taken: record outputs
+    bool prev_adc = false;
+    long in_idx = -1;
 
     const uint64_t t0_ps = contextp->time();
     uint64_t k_sync = 1, k_dvi = 1, k_audio = 1;
@@ -225,11 +317,23 @@ int main(int argc, char** argv) {
                     if (++byte_idx >= midi[ev_idx].bytes.size()) { byte_idx = 0; ev_idx++; }
                 }
 
-                // recorder: out2 / out3 at the core output tap
-                if (started && timestamp_ns >= t_start_ns && top->audio_stb) {
+                // input frames: frame 0 at the start mark, then the next frame
+                // after each one the core took (adc_stb seen high at the
+                // previous edge = transferred on this one)
+                if (started && !armed && timestamp_ns >= t_start_ns) {
+                    armed = true;
+                    in_idx = 0;
+                    top->audio_in = in_frame(0);
+                } else if (armed && prev_adc) {
+                    rec_on = true;
+                    top->audio_in = in_frame(++in_idx);
+                }
+                prev_adc = top->adc_stb;
+
+                // recorder: out0..out3 at the core output tap
+                if (rec_on && top->audio_stb) {
                     uint64_t a = top->audio_o;
-                    rec_l.push_back((int16_t)((a >> 32) & 0xFFFF));
-                    rec_r.push_back((int16_t)((a >> 48) & 0xFFFF));
+                    for (int l = 0; l < 4; l++) rec.push_back((int16_t)((a >> (16 * l)) & 0xFFFF));
                 }
             }
         }
@@ -250,6 +354,6 @@ int main(int argc, char** argv) {
         printf("sim_vx: WARNING %zu MIDI events not sent (duration too short)\n",
                midi.size() - ev_idx);
     }
-    if (audio_path) write_wav(audio_path, rec_l, rec_r, 48000);
+    if (audio_path) write_wav(audio_path, rec, 48000);
     return 0;
 }

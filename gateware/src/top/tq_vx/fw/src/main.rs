@@ -136,7 +136,7 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
         //
 
         let opts = &app.ui.opts;
-        app.vx.set_level(opts.out.level.value);
+        app.vx.set_param(P_OUT_LEVEL, opts.out.level.value as i32);
         app.vx.set_midi_channel_filter(opts.misc.midi_ch.value.to_filter());
     });
 }

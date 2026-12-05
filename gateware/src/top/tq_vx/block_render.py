@@ -19,7 +19,7 @@ Usage (from ``gateware/``)::
 
     pdm run python -m top.tq_vx.block_render --core top.dsp.top:Mirror \\
         --in ../../corpus/synth/impulse.wav --out build/vx_block/mirror.wav --latency
-    pdm run python -m top.tq_vx.block_render --core top.tq_vx.top:VxCore \\
+    pdm run python -m top.tq_vx.block_render --core top.tq_vx.core:VxCore \\
         --param level=16384 --in ../../corpus/vocal/spoken_m2_tenor.wav --out build/vx_block/half.wav
 
 Input WAV: 48 kHz 16-bit; channel c -> in<c> (mono = in0 only). ``--cv in1=2.5``

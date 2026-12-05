@@ -53,11 +53,12 @@ OSC_CFG = ("saw_en", "pulse_en", "pw_point", "sub_gain", "noise_gain")
 PITCH_MAX = 128 * 1024 - 1
 
 
-def pitch_raw(note, transpose, fine=0, spread=0, v=0):
+def pitch_raw(note, transpose, fine=0, spread=0, v=0, bend=0):
     """Pitch of voice ``v`` in 1/1024 semitones, clamped to 0 .. 127.999:
-    ``(note + transpose) * 1024 + fine + ((2 v - 3) * spread >> 1)`` - the
-    four voices fan out by -1.5 / -0.5 / +0.5 / +1.5 ``spread``."""
-    raw = (note + transpose) * 1024 + fine + (((2 * v - 3) * spread) >> 1)
+    ``(note + transpose) * 1024 + fine + bend + ((2 v - 3) * spread >> 1)`` -
+    the four voices fan out by -1.5 / -0.5 / +0.5 / +1.5 ``spread``; ``bend``
+    (MIDI pitch bend x range, 1/1024 semitones) comes from the voice tracker."""
+    raw = (note + transpose) * 1024 + fine + bend + (((2 * v - 3) * spread) >> 1)
     return min(max(raw, 0), PITCH_MAX)
 
 
@@ -68,12 +69,12 @@ class CarrierModel:
         self.osc = OscModel(n)
         self.amp = [0] * n
 
-    def frame(self, notes, gates, **params):
+    def frame(self, notes, gates, bend=0, **params):
         p = dict(DEFAULTS, **params)
         cfg = {k: p[k] for k in OSC_CFG}
         acc = 0
         for v in range(self.n):
-            pr = pitch_raw(notes[v], p["transpose"], p["fine"], p["spread"], v)
+            pr = pitch_raw(notes[v], p["transpose"], p["fine"], p["spread"], v, bend)
             s = self.osc.voice(v, PitchToInc.model(pr), **cfg)
             if gates[v]:
                 self.amp[v] = min(self.amp[v] + RAMP_STEP, ONE)
@@ -114,6 +115,7 @@ class Carrier(wiring.Component):
     def __init__(self, n=N_VOICES):
         self.n = n
         self.notes = [Signal(unsigned(7), init=60, name=f"note{v}") for v in range(n)]
+        self.bend = Signal(signed(16), name="bend")        # 1/1024 semitones (+-32)
         self.gates = [Signal(name=f"gate{v}") for v in range(n)]
         super().__init__()
 
@@ -132,7 +134,8 @@ class Carrier(wiring.Component):
         m.d.comb += spread_t.eq(Array(Const(2 * v - 3, signed(3)) * self.spread
                                       for v in range(n))[pv] >> 1)
         raw = Signal(signed(22))
-        m.d.comb += raw.eq((Array(self.notes)[pv] + self.transpose) * 1024 + self.fine + spread_t)
+        m.d.comb += raw.eq((Array(self.notes)[pv] + self.transpose) * 1024 + self.fine + self.bend
+                           + spread_t)
         pitch_c = Signal(unsigned(17))
         m.d.comb += pitch_c.eq(Mux(raw < 0, 0, Mux(raw > PITCH_MAX, PITCH_MAX, raw)))
         for v in range(n):

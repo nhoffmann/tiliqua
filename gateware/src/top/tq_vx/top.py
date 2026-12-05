@@ -59,83 +59,22 @@ from tiliqua.build.types import BitstreamHelp
 from tiliqua.dsp import ASQ
 from tiliqua.tiliqua_soc import TiliquaSoc
 
+# Run as a script (`pdm run tq-vx`), the package name `top` would resolve to
+# this file (its directory is first on sys.path): put `src/` in front.
+_SRC = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", ".."))
+if sys.path[0] != _SRC:
+    sys.path.insert(0, _SRC)
 
-class VxCore(wiring.Component):
-    """Audio core. Skeleton: out3 = in0 x level, out0..out2 silent.
-
-    ``level`` is the CPU-written target (0..32768 = 0..1.0); the applied gain
-    follows it with a one-pole slew per sample (~1.3 ms at 48 kHz), so CPU / MIDI
-    / CV updates never step the gain (no zipper noise).
-
-    ``i_midi`` is accepted and dropped for now (carrier and performance octave
-    attach here later).
-    """
-
-    LEVEL_BITS  = 15        # level: 1 << 15 = 1.0
-    SLEW_SHIFT  = 6         # one-pole slew: 64 samples time constant
-
-    i: In(stream.Signature(data.ArrayLayout(ASQ, 4)))
-    o: Out(stream.Signature(data.ArrayLayout(ASQ, 4)))
-
-    i_midi: In(stream.Signature(midi.MidiMessage))
-
-    level: In(unsigned(16), init=1 << 15)
-
-    def elaborate(self, platform):
-        m = Module()
-
-        w = ASQ.as_shape().width
-        lo, hi = -(1 << (w - 1)), (1 << (w - 1)) - 1
-
-        m.d.comb += [
-            self.i.ready.eq(1),
-            self.i_midi.ready.eq(1),
-        ]
-
-        # Gain slew, stepped once per sample. Extra fraction bits keep small
-        # steps from stalling.
-        frac = self.SLEW_SHIFT
-        gain = Signal(unsigned(16 + frac), init=(1 << self.LEVEL_BITS) << frac)
-        target = Signal(signed(18 + frac))
-        m.d.comb += target.eq((self.level << frac) - gain)
-
-        mic = Signal(signed(w))
-        m.d.comb += mic.eq(self.i.payload.as_value()[0:w])
-
-        prod = Signal(signed(w + 17))
-        m.d.comb += prod.eq(mic * (gain >> frac))
-        scaled = Signal(signed(w + 2))
-        m.d.comb += scaled.eq(prod >> self.LEVEL_BITS)
-        out3 = Signal(signed(w))
-        with m.If(scaled > hi):
-            m.d.comb += out3.eq(hi)
-        with m.Elif(scaled < lo):
-            m.d.comb += out3.eq(lo)
-        with m.Else():
-            m.d.comb += out3.eq(scaled)
-
-        with m.If(self.o.valid & self.o.ready):
-            m.d.sync += self.o.valid.eq(0)
-        # Round the step away from zero so the gain reaches the target exactly.
-        step = Signal.like(target)
-        m.d.comb += step.eq(Mux(target > 0,
-                                (target + ((1 << self.SLEW_SHIFT) - 1)) >> self.SLEW_SHIFT,
-                                target >> self.SLEW_SHIFT))
-
-        with m.If(self.i.valid):
-            m.d.sync += [
-                gain.eq(gain + step),
-                self.o.payload.as_value().eq(Cat(C(0, 3 * w), out3)),
-                self.o.valid.eq(1),
-            ]
-
-        return m
+from top.tq_vx.core import VxCore
 
 
 class VxPeripheral(wiring.Component):
 
-    class Level(csr.Register, access="w"):
-        value: csr.Field(csr.action.W, unsigned(16))
+    class Param(csr.Register, access="w"):
+        """Parameter bus write: ``index`` (see ``core.VxCore.param_table`` /
+        Rust ``P_*`` constants) and ``value`` (sign-extended to 24 bits)."""
+        value: csr.Field(csr.action.W, unsigned(24))
+        index: csr.Field(csr.action.W, unsigned(8))
 
     class MidiWrite(csr.Register, access="w"):
         msg: csr.Field(csr.action.W, unsigned(32))
@@ -160,7 +99,7 @@ class VxPeripheral(wiring.Component):
         self.core = core
         # 8-bit address space: room for the FX parameter registers to come
         regs = csr.Builder(addr_width=8, data_width=8)
-        self._level         = regs.add("level",          self.Level(),             offset=0x00)
+        self._param         = regs.add("param",          self.Param(),             offset=0x00)
         self._midi_write    = regs.add("midi_write",     self.MidiWrite(),         offset=0x04)
         self._midi_read     = regs.add("midi_read",      self.MidiRead(),          offset=0x08)
         self._midi_host     = regs.add("usb_midi_host",  self.UsbMidiHost(),       offset=0x0C)
@@ -182,8 +121,12 @@ class VxPeripheral(wiring.Component):
         m.submodules.bridge = self._bridge
         connect(m, flipped(self.bus), self._bridge.bus)
 
-        with m.If(self._level.f.value.w_stb):
-            m.d.sync += self.core.level.eq(self._level.f.value.w_data)
+        # one-cycle parameter write into the core (always ready)
+        m.d.comb += [
+            self.core.param.valid.eq(self._param.f.value.w_stb),
+            self.core.param.payload.value.eq(self._param.f.value.w_data),
+            self.core.param.payload.index.eq(self._param.f.index.w_data),
+        ]
 
         # USB MIDI flags
         with m.If(self._midi_host.f.host.w_stb):
@@ -262,7 +205,15 @@ class VxSoc(TiliquaSoc):
         # WARN: TiliquaSoc ends at 0x00000900
         self.vx_periph_base = 0x00001100
 
+        self.core = VxCore()
+        self.psram_periph.add_master(self.core.bus)       # delay + capture buffers
         self.vx_periph = VxPeripheral()
+        # parameter bus indices / defaults for the firmware (single source:
+        # core.VxCore.param_table)
+        for k, (name, port) in enumerate(self.core.param_table()):
+            self.add_rust_constant(f"pub const P_{name.upper()}: u8 = {k};\n")
+            self.add_rust_constant(f"pub const P_{name.upper()}_INIT: i32 = {port.init};\n")
+        self.add_rust_constant(f"pub const N_PARAMS: usize = {len(self.core.param_table())};\n")
         self.csr_decoder.add(self.vx_periph.bus, addr=self.vx_periph_base, name="vx_periph")
 
         # Simulation only (`tq-vx sim`, harness sim_vx.cpp): TRS MIDI serial line
@@ -280,7 +231,7 @@ class VxSoc(TiliquaSoc):
         self.finalize_csr_bridge()
 
     def make_core(self):
-        return VxCore()
+        return self.core
 
     def elaborate(self, platform):
 
@@ -396,11 +347,5 @@ if __name__ == "__main__":
     this_path = os.path.dirname(os.path.realpath(__file__))
     if os.environ.get("TQVX_FW_FEATURES"):
         with_fw_features(os.environ["TQVX_FW_FEATURES"])
-    soc_cls = VxSoc
-    if os.environ.get("TQVX_PROBE"):
-        # phase 3 resource probe (all blocks in one build), see resprobe.py.
-        # Run as a script, `top` would resolve to this file: put src/ first.
-        sys.path.insert(0, os.path.abspath(os.path.join(this_path, "..", "..")))
-        from top.tq_vx.resprobe import ProbeSoc as soc_cls
-    top_level_cli(soc_cls, path=this_path, archiver_callback=archiver_callback,
+    top_level_cli(VxSoc, path=this_path, archiver_callback=archiver_callback,
                   sim_ports=vx_sim_ports, sim_harness=SIM_HARNESS)

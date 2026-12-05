@@ -12,9 +12,13 @@ impl Vx {
         Self { registers }
     }
 
-    /// Main output level target, 0..32768 = 0..1.0 (slewed in gateware).
-    pub fn set_level(&mut self, value: u16)  {
-        self.registers.level().write(|w| unsafe { w.value().bits(value) } );
+    /// Parameter bus write: `index` is a `P_*` constant (generated from the
+    /// gateware parameter table), `value` the raw parameter value (signed
+    /// values are sent sign-extended to 24 bits; gateware truncates to the
+    /// parameter's width).
+    pub fn set_param(&mut self, index: u8, value: i32)  {
+        let v = (value as u32) & 0x00FF_FFFF;
+        self.registers.param().write(|w| unsafe { w.value().bits(v).index().bits(index) } );
     }
 
     pub fn midi_write(&mut self, value: u32)  {

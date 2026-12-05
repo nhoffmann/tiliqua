@@ -124,12 +124,24 @@ class Carrier(wiring.Component):
         m.submodules.osc = osc = MultiJunoOsc(n=n)
         for k in OSC_CFG:
             m.d.comb += getattr(osc, k).eq(getattr(self, k))
+        # voice pitches: one shared adder / clamp, one voice per clock (round
+        # robin); a pitch follows its note / parameters within n clocks
+        pv = Signal(range(n))
+        m.d.sync += pv.eq(pv + 1)
+        spread_t = Signal(signed(18))
+        m.d.comb += spread_t.eq(Array(Const(2 * v - 3, signed(3)) * self.spread
+                                      for v in range(n))[pv] >> 1)
+        raw = Signal(signed(22))
+        m.d.comb += raw.eq((Array(self.notes)[pv] + self.transpose) * 1024 + self.fine + spread_t)
+        pitch_c = Signal(unsigned(17))
+        m.d.comb += pitch_c.eq(Mux(raw < 0, 0, Mux(raw > PITCH_MAX, PITCH_MAX, raw)))
         for v in range(n):
-            raw = Signal(signed(22), name=f"pitch_raw{v}")
-            m.d.comb += raw.eq((self.notes[v] + self.transpose) * 1024 + self.fine
-                               + (((2 * v - 3) * self.spread) >> 1))
-            m.d.comb += osc.voice_pitch[v].as_value().eq(
-                Mux(raw < 0, 0, Mux(raw > PITCH_MAX, PITCH_MAX, raw)))
+            pitch = Signal(unsigned(17), name=f"pitch{v}",
+                           init=pitch_raw(60, DEFAULTS["transpose"], DEFAULTS["fine"],
+                                          DEFAULTS["spread"], v))
+            with m.If(pv == v):
+                m.d.sync += pitch.eq(pitch_c)
+            m.d.comb += osc.voice_pitch[v].as_value().eq(pitch)
 
         amps = [Signal(unsigned(16), name=f"amp{v}") for v in range(n)]
         idx = Signal(range(n))

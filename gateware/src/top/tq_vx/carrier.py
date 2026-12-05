@@ -14,8 +14,8 @@ Per audio frame (one ``tick``), for each voice ``v`` in order:
    0 (gate off): 128 frames = 2.7 ms, no clicks.
 3. ``acc += (s * amp) >> 15``
 
-Output ``y = clamp((acc * level) >> 15)``; ``level`` Q15 (default 0.5: one saw
-voice peaks at -12 dBFS).
+Output ``y = clamp((acc * level) >> 15)``; ``level`` Q15 (default 0.25: a
+four-voice saw chord peaks around -6 dBFS; saw + pulse + sub mixes need less).
 
 Voice allocation from MIDI (note / gate per voice) is not part of this block:
 the TQ-106 voice tracker feeds ``notes`` / ``gates`` in the integration
@@ -43,7 +43,7 @@ ONE = 1 << 15
 RAMP_STEP = 256         # 128 frames from 0 to 1.0 (2.7 ms)
 LO, HI = -(1 << 15), (1 << 15) - 1
 
-DEFAULTS = dict(transpose=0, level=1 << 14, saw_en=1, pulse_en=0, pw_point=1 << 15,
+DEFAULTS = dict(transpose=0, level=1 << 13, saw_en=1, pulse_en=0, pw_point=1 << 15,
                 sub_gain=0, noise_gain=0)
 OSC_CFG = ("saw_en", "pulse_en", "pw_point", "sub_gain", "noise_gain")
 

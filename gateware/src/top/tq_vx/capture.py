@@ -222,12 +222,13 @@ class Capture(wiring.Component):
         m.d.comb += w0.eq(Mux(oi < R, Mux(rem < oi, rem, oi), Mux(rem < R, rem, R)))
         m.d.comb += w.eq(Mux(fade < w0, fade, w0))
 
-        v = Signal(signed(W + 1))
-        m.d.comb += v.eq(a + (((b - a) * frac) >> 8))
-        wet_c = Signal(signed(W + 1))
-        m.d.comb += wet_c.eq((v * w) >> R_BITS)
+        # one shared multiplier (registered operands and product): interpolation,
+        # slice window, live / loop mix in turn
+        ma = Signal(signed(18))
+        mb = Signal(signed(18))
+        pr = Signal(signed(36))
         y_raw = Signal(signed(W + 3))
-        m.d.comb += y_raw.eq(x + (((wet - x) * mix) >> R_BITS))
+        m.d.comb += y_raw.eq(x + (pr >> R_BITS))
         y_c = Signal(signed(W))
         m.d.comb += y_c.eq(Mux(y_raw > HI, HI, Mux(y_raw < LO, LO, y_raw)))
 
@@ -293,9 +294,26 @@ class Capture(wiring.Component):
                 m.d.comb += self.tap_b.o.ready.eq(1)
                 with m.If(self.tap_b.o.valid):
                     m.d.sync += b.eq(self.tap_b.o.payload.as_value().as_signed())
-                    m.next = "WET"
+                    m.next = "INT_OP"
+            with m.State("INT_OP"):
+                m.d.sync += [ma.eq(b - a), mb.eq(frac)]
+                m.next = "INT_MUL"
+            with m.State("INT_MUL"):
+                m.d.sync += pr.eq(ma * mb)
+                m.next = "WIN_OP"
+            with m.State("WIN_OP"):
+                m.d.sync += [ma.eq(a + (pr >> 8)), mb.eq(w)]
+                m.next = "WIN_MUL"
+            with m.State("WIN_MUL"):
+                m.d.sync += pr.eq(ma * mb)
+                m.next = "WET"
             with m.State("WET"):
-                m.d.sync += wet.eq(wet_c)
+                wet_c = Signal(signed(W + 1))
+                m.d.comb += wet_c.eq(pr >> R_BITS)
+                m.d.sync += [wet.eq(wet_c), ma.eq(wet_c - x), mb.eq(mix)]
+                m.next = "MIX_MUL"
+            with m.State("MIX_MUL"):
+                m.d.sync += pr.eq(ma * mb)
                 m.next = "MIX"
             with m.State("MIX"):
                 m.d.sync += y.eq(y_c)

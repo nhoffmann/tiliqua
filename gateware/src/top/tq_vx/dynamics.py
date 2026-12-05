@@ -116,24 +116,50 @@ def dynamics_model(x, sched=None, defaults=COMP_DEFAULTS, **params):
     return out[:, 0], out[:, 1]
 
 
-class Dynamics(wiring.Component):
-    """Compressor / limiter core on one ASQ stream; see module docstring."""
+PARAMS = ("threshold", "slope", "attack", "release", "makeup")
 
-    def __init__(self, defaults=COMP_DEFAULTS):
-        self.defaults = dict(defaults)
-        super().__init__({
-            "i": In(stream.Signature(ASQ)),
-            "o": Out(stream.Signature(ASQ)),
-            "gr": Out(unsigned(13)),          # gain reduction, Q8 octaves (telemetry)
-            "threshold": In(signed(13), init=self.defaults["threshold"]),
-            "slope": In(unsigned(9), init=self.defaults["slope"]),
-            "attack": In(unsigned(17), init=self.defaults["attack"]),
-            "release": In(unsigned(17), init=self.defaults["release"]),
-            "makeup": In(signed(13), init=self.defaults["makeup"]),
-        })
+
+def _param_ports(defaults, sfx=""):
+    return {
+        f"threshold{sfx}": In(signed(13), init=defaults["threshold"]),
+        f"slope{sfx}": In(unsigned(9), init=defaults["slope"]),
+        f"attack{sfx}": In(unsigned(17), init=defaults["attack"]),
+        f"release{sfx}": In(unsigned(17), init=defaults["release"]),
+        f"makeup{sfx}": In(signed(13), init=defaults["makeup"]),
+    }
+
+
+class DynamicsBank(wiring.Component):
+    """Several dynamics channels (e.g. compressor + limiter) on one
+    time-multiplexed core: one FSM, one 18x18 multiplier, shared log / exp
+    tables; per channel only the smoothing state ``gs`` and the parameters.
+    Channel ``c`` has ports ``i_c``, ``o_c``, ``gr_c``, ``threshold_c`` ...;
+    each channel is bit-exact to its own ``DynamicsModel``. A sample takes
+    ~17 clocks, channels are served in arrival order (lowest index first).
+
+    All multiplies go through one registered 18x18 multiplier (operands latched,
+    product registered): ``over * slope``; ``diff * k`` as two partial products
+    (``diff = hi * 4096 + lo``, exact); ``x * EXP[f]`` with the octave shift
+    applied after the multiply (exact: the right shift of the table value
+    happens before, as in the model).
+    """
+
+    def __init__(self, defaults_list):
+        self.defaults_list = [dict(d) for d in defaults_list]
+        ports = {}
+        for c, d in enumerate(self.defaults_list):
+            ports[f"i_{c}"] = In(stream.Signature(ASQ))
+            ports[f"o_{c}"] = Out(stream.Signature(ASQ))
+            ports[f"gr_{c}"] = Out(unsigned(13))
+            ports.update(_param_ports(d, f"_{c}"))
+        super().__init__(ports)
+
+    def port(self, name, c):
+        return getattr(self, f"{name}_{c}")
 
     def elaborate(self, platform):
         m = Module()
+        n = len(self.defaults_list)
 
         m.submodules.log_rom = log_rom = Memory(shape=unsigned(8), depth=256, init=LOG_LUT)
         m.submodules.exp_rom = exp_rom = Memory(shape=unsigned(17), depth=256, init=EXP_LUT)
@@ -141,10 +167,23 @@ class Dynamics(wiring.Component):
         erd = exp_rom.read_port()
         m.d.comb += [lrd.en.eq(1), erd.en.eq(1)]
 
+        ch = Signal(range(max(n, 2)))
+        gs_all = Array(Signal(signed(24), name=f"gs{c}") for c in range(n))
+        gs = gs_all[ch]
+        for c in range(n):
+            m.d.comb += self.port("gr", c).eq(gs_all[c] >> 8)
+
+        def sel(name):
+            return Array(self.port(name, c) for c in range(n))[ch]
+
+        # shared multiplier
+        ma = Signal(signed(18))
+        mb = Signal(signed(18))
+        pr = Signal(signed(36))
+
         x = Signal(signed(W))
         ax = Signal(unsigned(15))
         m.d.comb += ax.eq(Mux(x == LO, HI, Mux(x < 0, -x, x)))
-        # leading one
         p = Signal(range(15))
         for b in range(15):
             with m.If(ax[b]):
@@ -156,78 +195,129 @@ class Dynamics(wiring.Component):
 
         lg = Signal(signed(14))
         gc = Signal(unsigned(14))
-        gs = Signal(signed(24))
         g = Signal(signed(15))
-        lin = Signal(unsigned(22))
         zero = Signal()
         p_r = Signal(range(15))
+        d_r = Signal(signed(25))
+        k_r = Signal(unsigned(17))
+        acc = Signal(signed(36))
+        shl = Signal(range(MAX_OCT + 1))
 
         slope = Signal(unsigned(9))
-        m.d.comb += slope.eq(Mux(self.slope > 256, 256, self.slope))
+        slope_in = sel("slope")
+        m.d.comb += slope.eq(Mux(slope_in > 256, 256, slope_in))
         over = Signal(signed(15))
-        m.d.comb += over.eq(lg - self.threshold)
-        gc_c = Signal(unsigned(14))
-        m.d.comb += gc_c.eq(Mux(over > 0, (over * slope) >> 8, 0))
+        m.d.comb += over.eq(lg - sel("threshold"))
         diff = Signal(signed(25))
         m.d.comb += diff.eq((gc << 8) - gs)
-        k = Signal(unsigned(17))
         kraw = Signal(unsigned(17))
-        m.d.comb += kraw.eq(Mux(diff > 0, self.attack, self.release))
-        m.d.comb += k.eq(Mux(kraw > INSTANT, INSTANT, kraw))
+        m.d.comb += kraw.eq(Mux(diff > 0, sel("attack"), sel("release")))
         makeup = Signal(signed(13))
-        m.d.comb += makeup.eq(Mux(self.makeup > MAX_OCT * OCT, MAX_OCT * OCT, self.makeup))
-        g_c = Signal(signed(15))
-        m.d.comb += g_c.eq(makeup - (gs >> 8))
-        m.d.comb += [erd.addr.eq(g[:8]), self.gr.eq(gs >> 8)]
+        mk_in = sel("makeup")
+        m.d.comb += makeup.eq(Mux(mk_in > MAX_OCT * OCT, MAX_OCT * OCT, mk_in))
+        m.d.comb += erd.addr.eq(g[:8])
         oct_i = Signal(signed(8))
         m.d.comb += oct_i.eq(g >> 8)
-        lin_c = Signal(unsigned(22))
-        with m.If(oct_i >= 0):
-            m.d.comb += lin_c.eq(erd.data << Mux(oct_i > MAX_OCT, MAX_OCT, oct_i)[:3])
-        with m.Elif(oct_i > -18):
-            m.d.comb += lin_c.eq(erd.data >> (-oct_i)[:5])
-        with m.Else():
-            m.d.comb += lin_c.eq(0)
-        prod = Signal(signed(W + 24))
-        m.d.comb += prod.eq(x * lin)
         y_raw = Signal(signed(W + 8))
-        m.d.comb += y_raw.eq((prod + (1 << 15)) >> 16)
+        m.d.comb += y_raw.eq(((pr << shl) + (1 << 15)) >> 16)
 
         with m.FSM():
             with m.State("IDLE"):
-                m.d.comb += self.i.ready.eq(1)
-                with m.If(self.i.valid):
-                    m.d.sync += x.eq(self.i.payload.as_value())
-                    m.next = "LOGRD"
+                for c in reversed(range(n)):
+                    with m.If(self.port("i", c).valid):
+                        m.d.sync += ch.eq(c)
+                with m.If(Cat(self.port("i", c).valid for c in range(n)).any()):
+                    m.next = "TAKE"
+            with m.State("TAKE"):
+                for c in range(n):
+                    with m.If(ch == c):
+                        m.d.comb += self.port("i", c).ready.eq(1)
+                        m.d.sync += x.eq(self.port("i", c).payload.as_value())
+                m.next = "LOGRD"
             with m.State("LOGRD"):              # table read (sync port)
                 m.d.sync += [zero.eq(ax == 0), p_r.eq(p)]
                 m.next = "LOG"
             with m.State("LOG"):
                 m.d.sync += lg.eq(Mux(zero, LG_MIN, (p_r - 15) * OCT + lrd.data))
+                m.next = "GC_OP"
+            with m.State("GC_OP"):
+                m.d.sync += [ma.eq(over), mb.eq(slope)]
+                m.next = "GC_MUL"
+            with m.State("GC_MUL"):
+                m.d.sync += pr.eq(ma * mb)
                 m.next = "GC"
             with m.State("GC"):
-                m.d.sync += gc.eq(gc_c)
+                m.d.sync += gc.eq(Mux(over > 0, pr >> 8, 0))
+                m.next = "SM_OP"
+            with m.State("SM_OP"):
+                k = Mux(kraw > INSTANT, INSTANT, kraw)
+                m.d.sync += [d_r.eq(diff), k_r.eq(k), ma.eq(diff[:12]), mb.eq(k)]
+                m.next = "SM_MUL_LO"
+            with m.State("SM_MUL_LO"):
+                m.d.sync += pr.eq(ma * mb)
+                m.next = "SM_HI"
+            with m.State("SM_HI"):
+                m.d.sync += [acc.eq(pr), ma.eq(d_r >> 12), mb.eq(k_r)]
+                m.next = "SM_MUL_HI"
+            with m.State("SM_MUL_HI"):
+                m.d.sync += pr.eq(ma * mb)
                 m.next = "SMOOTH"
             with m.State("SMOOTH"):
-                m.d.sync += gs.eq(gs + ((diff * k) >> 16))
+                m.d.sync += gs.eq(gs + (((pr << 12) + acc) >> 16))
                 m.next = "GAIN"
             with m.State("GAIN"):
-                m.d.sync += g.eq(g_c)
+                m.d.sync += g.eq(makeup - (gs >> 8))
                 m.next = "EXPRD"
             with m.State("EXPRD"):              # table read (sync port)
                 m.next = "EXP"
             with m.State("EXP"):
-                m.d.sync += lin.eq(lin_c)
+                m.d.sync += ma.eq(x)
+                with m.If(oct_i >= 0):
+                    m.d.sync += [mb.eq(erd.data), shl.eq(Mux(oct_i > MAX_OCT, MAX_OCT, oct_i))]
+                with m.Elif(oct_i > -18):
+                    m.d.sync += [mb.eq(erd.data >> (-oct_i)[:5]), shl.eq(0)]
+                with m.Else():
+                    m.d.sync += [mb.eq(0), shl.eq(0)]
+                m.next = "OUT_MUL"
+            with m.State("OUT_MUL"):
+                m.d.sync += pr.eq(ma * mb)
                 m.next = "OUT"
             with m.State("OUT"):
-                m.d.sync += self.o.payload.as_value().eq(
-                    Mux(y_raw > HI, HI, Mux(y_raw < LO, LO, y_raw)))
+                y = Mux(y_raw > HI, HI, Mux(y_raw < LO, LO, y_raw))
+                for c in range(n):
+                    m.d.sync += self.port("o", c).payload.as_value().eq(y)
                 m.next = "SEND"
             with m.State("SEND"):
-                m.d.comb += self.o.valid.eq(1)
-                with m.If(self.o.ready):
-                    m.next = "IDLE"
+                for c in range(n):
+                    with m.If(ch == c):
+                        m.d.comb += self.port("o", c).valid.eq(1)
+                        with m.If(self.port("o", c).ready):
+                            m.next = "IDLE"
 
+        return m
+
+
+class Dynamics(wiring.Component):
+    """Single dynamics channel (``DynamicsBank`` with one channel); see module
+    docstring. Ports ``i`` / ``o`` / ``gr`` and the parameters."""
+
+    def __init__(self, defaults=COMP_DEFAULTS):
+        self.defaults = dict(defaults)
+        super().__init__({
+            "i": In(stream.Signature(ASQ)),
+            "o": Out(stream.Signature(ASQ)),
+            "gr": Out(unsigned(13)),          # gain reduction, Q8 octaves (telemetry)
+            **_param_ports(self.defaults),
+        })
+
+    def elaborate(self, platform):
+        m = Module()
+        m.submodules.bank = bank = DynamicsBank([self.defaults])
+        wiring.connect(m, wiring.flipped(self.i), bank.i_0)
+        wiring.connect(m, bank.o_0, wiring.flipped(self.o))
+        m.d.comb += self.gr.eq(bank.gr_0)
+        for k in PARAMS:
+            m.d.comb += bank.port(k, 0).eq(getattr(self, k))
         return m
 
 

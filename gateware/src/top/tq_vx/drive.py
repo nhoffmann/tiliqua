@@ -49,6 +49,8 @@ from amaranth.lib.wiring import In, Out
 
 from tiliqua.dsp import ASQ
 
+from top.tq_vx.slew import SharedSlew
+
 W = 16
 LO, HI = -(1 << (W - 1)), (1 << (W - 1)) - 1
 L18, H18 = -(1 << 17), (1 << 17) - 1
@@ -172,27 +174,17 @@ class Drive(wiring.Component):
     def elaborate(self, platform):
         m = Module()
 
-        def slewer(name, target, init, sign=False):
-            shape_ = signed(17 + SLEW_FRAC) if sign else unsigned(16 + SLEW_FRAC)
-            acc = Signal(shape_, init=init << SLEW_FRAC, name=f"{name}_acc")
-            diff = Signal(signed(16 + SLEW_FRAC + 3), name=f"{name}_diff")
-            nxt = Signal.like(acc, name=f"{name}_next")
-            m.d.comb += [
-                diff.eq((target << SLEW_FRAC) - acc),
-                nxt.eq(acc + Mux(diff > 0, (diff + ((1 << SLEW_SHIFT) - 1)) >> SLEW_SHIFT,
-                                 diff >> SLEW_SHIFT)),
-            ]
-            return acc, nxt
-
         mode = Signal(3, init=DEFAULTS["mode"])
         switching = Signal()
         m.d.comb += switching.eq(self.mode != mode)
         mix_t = Signal(unsigned(16))
         m.d.comb += mix_t.eq(Mux(self.mix > (1 << MIX_BITS), 1 << MIX_BITS, self.mix))
-        drive_acc, drive_nxt = slewer("drive", self.drive, DEFAULTS["drive"])
-        bias_acc, bias_nxt = slewer("bias", self.bias, DEFAULTS["bias"], sign=True)
-        mix_acc, mix_nxt = slewer("mix", mix_t, DEFAULTS["mix"])
-        trim_acc, trim_nxt = slewer("trim", Mux(switching, 0, self.trim), DEFAULTS["trim"])
+        slew = SharedSlew(m, SLEW_FRAC, SLEW_SHIFT)
+        drive_acc = slew.add("drive", self.drive, DEFAULTS["drive"], unsigned(16 + SLEW_FRAC))
+        bias_acc = slew.add("bias", self.bias, DEFAULTS["bias"], signed(17 + SLEW_FRAC))
+        mix_acc = slew.add("mix", mix_t, DEFAULTS["mix"], unsigned(16 + SLEW_FRAC))
+        trim_acc = slew.add("trim", Mux(switching, 0, self.trim), DEFAULTS["trim"],
+                            unsigned(16 + SLEW_FRAC))
 
         x = Signal(signed(W))
         v = Signal(signed(26))
@@ -272,13 +264,12 @@ class Drive(wiring.Component):
                 m.d.comb += self.i.ready.eq(1)
                 with m.If(self.i.valid):
                     m.d.sync += x.eq(self.i.payload.as_value())
-                    m.next = "SLEW"
-            with m.State("SLEW"):
-                m.d.sync += [drive_acc.eq(drive_nxt), bias_acc.eq(bias_nxt),
-                             mix_acc.eq(mix_nxt), trim_acc.eq(trim_nxt)]
+                    m.next = "SLEW0"
+
+            def trim_done(trim_nxt):
                 with m.If(switching & (trim_nxt == 0)):
                     m.d.sync += [mode.eq(self.mode), held.eq(0), cnt.eq(0)]
-                m.next = "PRE"
+            slew.emit("SLEW", "PRE", {3: trim_done})
             with m.State("PRE"):
                 m.d.comb += [mul_a.eq(x), mul_b.eq(drive_acc >> SLEW_FRAC)]
                 m.d.sync += v.eq(v_next)

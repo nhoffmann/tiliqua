@@ -331,11 +331,23 @@ class Vocoder(wiring.Component):
         ps15 = Signal(signed(35))
         m.d.comb += [ps.eq(p_r >> COEF_FRAC), ps15.eq(p_r >> 15)]
 
+        # one shared saturating adder: every state-variable update is
+        # ``target = sat(sa + sb)`` with the operands chosen by the FSM state
+        sa = Signal(signed(STATE_W + 8))
+        sb = Signal(signed(STATE_W + 8))
+        s_out = sat(None, sa + sb)
+
+        def sadd(target, a, b):
+            def consume():
+                m.d.comb += [sa.eq(a), sb.eq(b)]
+                m.d.sync += target.eq(s_out)
+            return consume
+
         def stage_ops(x_in, lp, bp, f, q):
             return [
-                (f, bp, lambda: m.d.sync.__iadd__(lp.eq(sat(None, lp + ps)))),
-                (q, x_in - bp, lambda: m.d.sync.__iadd__(hp.eq(sat(None, ps - lp)))),
-                (f, hp, lambda: m.d.sync.__iadd__(bp.eq(sat(None, bp + ps)))),
+                (f, bp, sadd(lp, lp, ps)),
+                (q, x_in - bp, sadd(hp, ps, -lp)),
+                (f, hp, sadd(bp, bp, ps)),
             ]
 
         def path_ops(x_in):
@@ -350,13 +362,20 @@ class Vocoder(wiring.Component):
         frozen = Signal()
         m.d.comb += frozen.eq(self.freeze | self.freeze_mask.bit_select(band, 1))
 
+        env_add = sadd(env, env, ps)
+
         def env_consume():
             with m.If(~frozen):
-                m.d.sync += env.eq(sat(None, env + ps))
+                env_add()
 
-        voice_prog = path_ops(xm) + [(k_env, rect_s - env, env_consume)]
-        car_prog = path_ops(xc) + [
-            (GAIN_SLEW, esrc - gain, lambda: m.d.sync.__iadd__(gain.eq(sat(None, gain + ps)))),
+        # the band filters are the same for both passes: one program on the
+        # pass's input, then the voice (envelope) or carrier (gain, VCA) tail
+        xin = Signal(signed(STATE_W))
+        m.d.comb += xin.eq(Mux(car, xc, xm))
+        path_prog = path_ops(xin)
+        voice_prog = [(k_env, rect_s - env, env_consume)]
+        car_prog = [
+            (GAIN_SLEW, esrc - gain, sadd(gain, gain, ps)),
             (gain >> VCA_SHIFT, st["bp2"] >> VCA_SHIFT,
              lambda: m.d.sync.__iadd__(acc.eq(acc + p_r))),
         ]
@@ -365,14 +384,17 @@ class Vocoder(wiring.Component):
             def c_v():
                 m.d.sync += tmp_v.eq(x_in - ps15 - s2)
 
+            s1_add = sadd(s1, s1, 2 * ps)
+
             def c_t():
-                m.d.sync += [s1.eq(sat(None, s1 + 2 * ps)), bpt.eq(ps + s1)]
+                s1_add()
+                m.d.sync += bpt.eq(ps + s1)
 
             return [
                 (c1, s1, c_v),
-                (a0, tmp_v, lambda: m.d.sync.__iadd__(hp.eq(sat(None, ps)))),
+                (a0, tmp_v, sadd(hp, ps, 0)),
                 (g, hp, c_t),
-                (g, bpt, lambda: m.d.sync.__iadd__(s2.eq(sat(None, s2 + 2 * ps)))),
+                (g, bpt, sadd(s2, s2, 2 * ps)),
             ]
 
         sib_prog = (tpt_ops(xm, sib["s1a"], sib["s2a"], *SIB_STAGES[0])
@@ -409,7 +431,8 @@ class Vocoder(wiring.Component):
         def emit(prog, prefix, after):
             """3 states per multiply: latch operands, multiply, consume."""
             for k, (a, b, consume) in enumerate(prog):
-                nxt = f"{prefix}{k + 1}_L" if k + 1 < len(prog) else after
+                last = k + 1 == len(prog)
+                nxt = f"{prefix}{k + 1}_L" if not last else after
                 with m.State(f"{prefix}{k}_L"):
                     m.d.sync += [a_r.eq(a), b_r.eq(b)]
                     m.next = f"{prefix}{k}_M"
@@ -417,7 +440,10 @@ class Vocoder(wiring.Component):
                     m.next = f"{prefix}{k}_C"
                 with m.State(f"{prefix}{k}_C"):
                     consume()
-                    m.next = nxt
+                    if callable(nxt):
+                        nxt()
+                    else:
+                        m.next = nxt
 
         def unpack(word):
             return [st[k].eq(word[STATE_W * j: STATE_W * (j + 1)].as_signed())
@@ -440,11 +466,17 @@ class Vocoder(wiring.Component):
                     m.d.sync += unpack(crd.data)
                     m.d.sync += gain.eq(crd.data[STATE_W * 4:].as_signed())
                     m.d.sync += esrc.eq(Mux(src_ok, erd.data.as_signed(), 0))
-                    m.next = "C0_L"
                 with m.Else():
                     m.d.sync += unpack(mrd.data)
                     m.d.sync += env.eq(erd.data.as_signed())
+                m.next = "P0_L"
+
+            def after_path():
+                with m.If(car):
+                    m.next = "C0_L"
+                with m.Else():
                     m.next = "V0_L"
+            emit(path_prog, "P", after_path)
             emit(voice_prog, "V", "VST")
             with m.State("VST"):
                 m.d.comb += [mwr.en.eq(1), ewr.en.eq(1)]

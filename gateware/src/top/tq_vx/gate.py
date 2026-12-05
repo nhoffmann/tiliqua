@@ -178,8 +178,12 @@ class NoiseGate(wiring.Component):
         phase = Signal(unsigned(17))
         was_chop = Signal()
         was_sync = Signal()
+        # one shared multiplier (registered operands and product): chop length,
+        # then output gain
+        ma = Signal(signed(18))
+        mb = Signal(signed(18))
+        pr = Signal(signed(36))
         on_len = Signal(unsigned(17))
-        m.d.comb += on_len.eq((self.chop_period * self.chop_duty) >> 8)
         chop_off = Signal()
         m.d.comb += chop_off.eq(self.chop & (phase >= on_len))
         sh_up = Signal(unsigned(5))
@@ -193,18 +197,17 @@ class NoiseGate(wiring.Component):
                                   Mux(is_open, (1 << GAIN_BITS) << GAIN_FRAC, self.floor << GAIN_FRAC)))
         diff = Signal(signed(GAIN_BITS + 3 + GAIN_FRAC))
         m.d.comb += diff.eq(target - acc)
-        up = Signal(signed(diff.shape().width + 1))
-        down = Signal.like(up)
-        m.d.comb += [
-            up.eq((diff + ((Const(1, unsigned(32)) << sh_up) - 1)) >> sh_up),
-            down.eq(diff >> sh_dn),
-        ]
+        # one shifter: rising steps round up (away from zero), falling floor
+        rising = Signal()
+        m.d.comb += rising.eq(diff > 0)
+        sh_g = Signal(unsigned(5))
+        m.d.comb += sh_g.eq(Mux(rising, sh_up, sh_dn))
+        step = Signal(signed(diff.shape().width + 1))
+        m.d.comb += step.eq((diff + Mux(rising, (Const(1, unsigned(32)) << sh_g) - 1, 0)) >> sh_g)
 
         # 4. output
-        prod = Signal(signed(W + GAIN_BITS + 3))
-        m.d.comb += prod.eq(x * (acc >> GAIN_FRAC))
         scaled = Signal(signed(W + 2))
-        m.d.comb += scaled.eq((prod + (1 << (GAIN_BITS - 1))) >> GAIN_BITS)
+        m.d.comb += scaled.eq((pr + (1 << (GAIN_BITS - 1))) >> GAIN_BITS)
         y = Signal(signed(W))
         with m.If(scaled > HI):
             m.d.comb += y.eq(HI)
@@ -224,6 +227,10 @@ class NoiseGate(wiring.Component):
                     m.d.sync += env.eq(ax << ENV_FRAC)
                 with m.Else():
                     m.d.sync += env.eq(env - (env >> ENV_RELEASE))
+                m.d.sync += [ma.eq(self.chop_period), mb.eq(self.chop_duty)]
+                m.next = "CHOP_MUL"
+            with m.State("CHOP_MUL"):
+                m.d.sync += pr.eq(ma * mb)
                 m.next = "GATE"
             with m.State("GATE"):
                 with m.If(e >= self.threshold):
@@ -235,9 +242,15 @@ class NoiseGate(wiring.Component):
                 with m.If((self.chop & ~was_chop) | (self.chop_sync & ~was_sync)):
                     m.d.sync += phase.eq(0)
                 m.d.sync += [was_chop.eq(self.chop), was_sync.eq(self.chop_sync)]
+                m.d.sync += on_len.eq(pr >> 8)
                 m.next = "GAIN"
             with m.State("GAIN"):
-                m.d.sync += acc.eq(acc + Mux(diff > 0, up, down))
+                acc_n = Signal.like(acc)
+                m.d.comb += acc_n.eq(acc + step)
+                m.d.sync += [acc.eq(acc_n), ma.eq(x), mb.eq(acc_n >> GAIN_FRAC)]
+                m.next = "OUT_MUL"
+            with m.State("OUT_MUL"):
+                m.d.sync += pr.eq(ma * mb)
                 m.next = "OUT"
             with m.State("OUT"):
                 m.d.sync += self.o.payload.as_value().eq(y)

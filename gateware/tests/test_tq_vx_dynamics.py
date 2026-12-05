@@ -12,7 +12,7 @@ from amaranth.sim import Simulator
 from top.tq_vx import block_render
 from top.tq_vx import dynamics as D
 from top.tq_vx.dynamics import (COMP_DEFAULTS, LIMIT_DEFAULTS, DynamicsModel, Dynamics,
-                                db_to_lg, dynamics_model)
+                                DynamicsBank, db_to_lg, dynamics_model)
 
 MASK = 0xFFFF
 FS = 48000
@@ -151,6 +151,51 @@ class BlockTests(unittest.TestCase):
                 m = DynamicsModel(defaults)
                 exp = np.array([m.step(int(v), **sched.get(k, {})) for k, v in enumerate(x)])
                 self.assertTrue(np.array_equal(got, exp))
+
+
+class BankTests(unittest.TestCase):
+
+    def test_two_channels_share_one_core(self):
+        """Compressor + limiter on one bank, samples arriving on both channels
+        at the same time and at offsets: each channel == its own model."""
+        n = 600
+        xa = make_signal(n)
+        xb = np.roll(make_signal(n), 77) // 2 + 9000
+        dut = DynamicsBank([COMP_DEFAULTS, LIMIT_DEFAULTS])
+        got = {0: [], 1: []}
+
+        async def feeder(ctx, c, x, gap):
+            i = dut.port("i", c)
+            for k, s in enumerate(x):
+                ctx.set(i.payload.as_value(), int(s) & MASK)
+                ctx.set(i.valid, 1)
+                await ctx.tick().until(i.ready)
+                ctx.set(i.valid, 0)
+                await ctx.tick().repeat(gap + (k % 5))
+
+        async def sink(ctx, c):
+            o = dut.port("o", c)
+            ctx.set(o.ready, 1)
+            while len(got[c]) < n:
+                await ctx.tick().until(o.valid)
+                got[c].append((to_signed(ctx.get(o.payload.as_value())), ctx.get(dut.port("gr", c))))
+
+        sim = Simulator(dut)
+        sim.add_clock(1 / 60e6)
+        def bind(f, *a):
+            async def tb(ctx):
+                await f(ctx, *a)
+            return tb
+        sim.add_testbench(bind(feeder, 0, xa, 30))
+        sim.add_testbench(bind(feeder, 1, xb, 3))
+        sim.add_testbench(bind(sink, 0))
+        sim.add_testbench(bind(sink, 1))
+        sim.run()
+        for c, (x, d) in enumerate(((xa, COMP_DEFAULTS), (xb, LIMIT_DEFAULTS))):
+            ey, egr = dynamics_model(x, defaults=d)
+            y = np.array(got[c])
+            self.assertTrue(np.array_equal(y[:, 0], ey))
+            self.assertTrue(np.array_equal(y[:, 1], egr))
 
 
 @unittest.skipUnless(shutil.which("verilator"), "verilator not installed")

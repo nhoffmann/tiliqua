@@ -29,14 +29,13 @@ from top.tq_vx.capture import Capture
 from top.tq_vx.carrier import Carrier, N_VOICES
 from top.tq_vx.delay import DigitalDelay
 from top.tq_vx.drive import Drive
-from top.tq_vx.dynamics import Compressor, Limiter
+from top.tq_vx.dynamics import COMP_DEFAULTS, LIMIT_DEFAULTS, DynamicsBank
 from top.tq_vx.gate import NoiseGate
 from top.tq_vx.top import VxSoc
 from top.tq_vx.vocoder import Vocoder
 
 DELAY_BASE = 0x800000           # PSRAM byte offsets (as the stock sampler: upper 8 MiB)
 CAPTURE_BASE = 0xA00000
-STREAMS = ("i", "o", "tick", "bus")
 
 
 class ProbeCore(wiring.Component):
@@ -48,25 +47,23 @@ class ProbeCore(wiring.Component):
 
     def __init__(self):
         self.gate = NoiseGate()
-        self.comp = Compressor()
+        self.dyn = DynamicsBank([COMP_DEFAULTS, LIMIT_DEFAULTS])   # ch 0 compressor, ch 1 limiter
         self.drive = Drive()
         self.carrier = Carrier()
         self.vocoder = Vocoder()
         self.capture = Capture(buf=1 << 18, base=CAPTURE_BASE)
         self.delay = DigitalDelay(max_delay=1 << 20, base=DELAY_BASE)
-        self.limiter = Limiter()
         super().__init__()
 
     def blocks(self):
-        return dict(gate=self.gate, comp=self.comp, drive=self.drive, carrier=self.carrier,
-                    vocoder=self.vocoder, capture=self.capture, delay=self.delay,
-                    limiter=self.limiter)
+        return dict(gate=self.gate, dyn=self.dyn, drive=self.drive, carrier=self.carrier,
+                    vocoder=self.vocoder, capture=self.capture, delay=self.delay)
 
     def param_ports(self):
         ports = []
         for name, blk in self.blocks().items():
             for pname, member in blk.signature.members.items():
-                if pname in STREAMS or not member.is_port or member.flow != In:
+                if not member.is_port or member.flow != In:
                     continue
                 ports.append(getattr(blk, pname))
         ports += self.carrier.notes + self.carrier.gates
@@ -90,8 +87,9 @@ class ProbeCore(wiring.Component):
             m.d.comb += p.eq(sr[off:off + len(p)])
             off += len(p)
 
-        g, c, d, car, v = self.gate, self.comp, self.drive, self.carrier, self.vocoder
-        cap, dl, lim = self.capture, self.delay, self.limiter
+        g, d, car, v = self.gate, self.drive, self.carrier, self.vocoder
+        cap, dl = self.capture, self.delay
+        c_i, c_o, lim_i, lim_o = self.dyn.i_0, self.dyn.o_0, self.dyn.i_1, self.dyn.o_1
 
         # input frame forks to the gate (in0) and the carrier tick
         m.d.comb += [
@@ -102,8 +100,8 @@ class ProbeCore(wiring.Component):
             self.i.ready.eq(g.i.ready & car.tick.ready),
             self.i_midi.ready.eq(1),
         ]
-        wiring.connect(m, g.o, c.i)
-        wiring.connect(m, c.o, d.i)
+        wiring.connect(m, g.o, c_i)
+        wiring.connect(m, c_o, d.i)
 
         # drive output + carrier join into the vocoder
         m.d.comb += [
@@ -116,12 +114,12 @@ class ProbeCore(wiring.Component):
         wiring.connect(m, v.o, cap.i)
         wiring.connect(m, cap.o, dl.i)
         m.d.comb += [
-            lim.i.valid.eq(dl.o.valid),
-            dl.o.ready.eq(lim.i.ready),
-            lim.i.payload.eq(dl.o.payload[0]),
-            self.o.valid.eq(lim.o.valid),
-            lim.o.ready.eq(self.o.ready),
-            self.o.payload[3].eq(lim.o.payload),
+            lim_i.valid.eq(dl.o.valid),
+            dl.o.ready.eq(lim_i.ready),
+            lim_i.payload.eq(dl.o.payload[0]),
+            self.o.valid.eq(lim_o.valid),
+            lim_o.ready.eq(self.o.ready),
+            self.o.payload[3].eq(lim_o.payload),
             self.o.payload[0].eq(dl.o.payload[1]),
         ]
         return m

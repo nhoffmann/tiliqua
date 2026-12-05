@@ -18,12 +18,20 @@ the band-pass peaks at unity), per sample::
 envelopes are Q24 in ``STATE_W`` = 28 bits (range +-8), saturated on write;
 the input sample (Q15) enters shifted left by 9.
 
-Per band ``b`` (voice ``m``, carrier ``c``):
+Per sample, two passes over the bands (voice first, so band shift can use
+any voice band's new envelope):
 
-1. ``m1 = stage(x_m)``, ``m2 = stage(m1)``; ``c1 = stage(x_c)``, ``c2 = stage(c1)``
-2. envelope (unless ``freeze``): ``env += ((|m2| - env) * env_coef) >> 16``
-   (one-pole, ``env_coef`` Q16: 136 = 10 ms)
-3. ``acc += (c2 >> 10) * (env >> 10)``   (Q28)
+1. Voice pass, band ``b``: ``m1 = stage(x_m)``, ``m2 = stage(m1)``; envelope
+   (unless frozen: ``freeze`` or bit ``b`` of ``freeze_mask``):
+   ``env += ((|m2| - env) * k) >> 16`` with ``k = env_atk`` when rising, else
+   ``env_rel`` (Q16: 65535 = instant, 136 = 10 ms, 1 = ~1.4 s).
+2. Carrier pass, band ``b``: ``c1 = stage(x_c)``, ``c2 = stage(c1)``; source
+   band ``s = b - shift`` (``shift`` -15..15: formant shift; out of range ->
+   silent, or wrapped mod 16 with ``rotate``); muted bands (``mute_mask``)
+   target 0. The band's VCA gain follows the target through a fast one-pole
+   (``g += ((target - g) * GAIN_SLEW) >> 16``, 0.5 ms), so shift / rotate /
+   mask changes glide instead of clicking: ``acc += (c2 >> 10) * (g >> 10)``
+   (Q28).
 
 Sibilance: the voice through a 4th-order Butterworth high-pass at ``SIB_HZ``:
 two TPT (trapezoidal) SVF stages, ``tpt_hp`` (the Chamberlin high-pass output
@@ -67,12 +75,16 @@ STATE_W = 28
 SMAX, SMIN = (1 << (STATE_W - 1)) - 1, -(1 << (STATE_W - 1))
 IN_SHIFT = STATE_FRAC - 15
 VCA_SHIFT = 10
+GAIN_SLEW = 2685         # Q16 one-pole on each carrier band's VCA gain: tau 24 samples (0.5 ms)
 VOC_SHIFT = 9            # band sum Q28 -> output scale (calibrated on the corpus)
 SIB_SHIFT = 7            # sibilance Q24 -> Q15 x 4 (calibrated: 6 dB under the band sum at sib_level ~2.2)
 LO, HI = -(1 << 15), (1 << 15) - 1
 L18, H18 = -(1 << 17), (1 << 17) - 1
 
-DEFAULTS = dict(level=22000, sib_level=36000, env_coef=136, freeze=0)   # level ~ voice RMS, sibilance 6 dB under the band sum (corpus-calibrated)
+DEFAULTS = dict(level=22000, sib_level=36000,      # level ~ voice RMS, sibilance 6 dB under the band sum (corpus-calibrated)
+                env_atk=136, env_rel=136,           # Q16 one-pole coefficients: 136 = 10 ms, 65535 = instant, 1 = ~1.4 s
+                shift=0, rotate=0,                  # band shift: carrier band b <- voice band b - shift
+                freeze=0, freeze_mask=0, mute_mask=0)
 
 
 def env_coef_for_ms(ms):
@@ -160,6 +172,7 @@ class VocoderModel:
         self.m = [z(), z(), z(), z()]        # lp1, bp1, lp2, bp2
         self.c = [z(), z(), z(), z()]
         self.env = z()
+        self.g = z()                      # carrier band VCA gains
         self.sib = [0, 0, 0, 0]          # s1, s2 of the two TPT stages
         self.p = dict(DEFAULTS)
 
@@ -172,14 +185,26 @@ class VocoderModel:
     def step(self, x_mod, x_car, **params):
         p = self.p
         p.update(params)
+        n = len(self.f)
         xm = np.int64(x_mod) << IN_SHIFT
         xc = np.int64(x_car) << IN_SHIFT
+        # voice pass
         m2 = self._path(self.m, xm)
+        rect = _sat(np.abs(m2))
+        k = np.where(rect > self.env, p["env_atk"], p["env_rel"]).astype(np.int64)
+        upd = _sat(self.env + (((rect - self.env) * k) >> COEF_FRAC))
+        bits = np.arange(n)
+        frozen = np.full(n, bool(p["freeze"])) | (((p["freeze_mask"] >> bits) & 1) == 1)
+        self.env = np.where(frozen, self.env, upd)
+        # carrier pass
         c2 = self._path(self.c, xc)
-        if not p["freeze"]:
-            rect = _sat(np.abs(m2))
-            self.env = _sat(self.env + (((rect - self.env) * p["env_coef"]) >> COEF_FRAC))
-        acc = int(np.sum((c2 >> VCA_SHIFT) * (self.env >> VCA_SHIFT)))
+        src = bits - p["shift"]
+        if p["rotate"]:
+            src = src % n
+        valid = (src >= 0) & (src < n) & (((p["mute_mask"] >> bits) & 1) == 0)
+        e_src = np.where(valid, self.env[np.clip(src, 0, n - 1)], 0)
+        self.g = _sat(self.g + (((e_src - self.g) * GAIN_SLEW) >> COEF_FRAC))
+        acc = int(np.sum((c2 >> VCA_SHIFT) * (self.g >> VCA_SHIFT)))
         # sibilance high-pass (scalar, TPT stages)
         s = self.sib
         hp1, s[0], s[1] = tpt_hp(int(xm), s[0], s[1], *SIB_STAGES[0])
@@ -206,8 +231,9 @@ class Vocoder(wiring.Component):
     out1 sibilance alone, out2 band sum alone). See module docstring.
 
     One shared multiplier (registered operands and product, 3 clocks per
-    multiply), band states in a 16-word RAM (one word per band: 8 filter
-    states + envelope). ~16 * 14 + 8 multiplies -> ~750 clocks per sample.
+    multiply). Per sample a voice pass (filter states + envelopes) and a carrier
+    pass (filter states + VCA with the shifted envelope) over the 16 bands;
+    states in small RAMs. ~16 * 15 + 10 multiplies -> ~850 clocks per sample.
     """
 
     i: In(stream.Signature(data.ArrayLayout(ASQ, 4)))
@@ -215,10 +241,16 @@ class Vocoder(wiring.Component):
 
     level: In(unsigned(16), init=DEFAULTS["level"])
     sib_level: In(unsigned(16), init=DEFAULTS["sib_level"])
-    env_coef: In(unsigned(16), init=DEFAULTS["env_coef"])
+    env_atk: In(unsigned(16), init=DEFAULTS["env_atk"])
+    env_rel: In(unsigned(16), init=DEFAULTS["env_rel"])
+    shift: In(signed(5), init=DEFAULTS["shift"])
+    rotate: In(1, init=DEFAULTS["rotate"])
     freeze: In(1, init=DEFAULTS["freeze"])
+    freeze_mask: In(unsigned(16), init=DEFAULTS["freeze_mask"])
+    mute_mask: In(unsigned(16), init=DEFAULTS["mute_mask"])
 
     def __init__(self, n=N_BANDS):
+        assert n == 16, "band index / masks are 4 / 16 bits"
         self.n = n
         super().__init__()
 
@@ -227,8 +259,7 @@ class Vocoder(wiring.Component):
         n = self.n
         f_tab, q_tab, _ = band_coefs(n)
 
-        def sat(sig_w, expr, lo=SMIN, hi=SMAX):
-            """Saturating assignment target helper: returns a comb Signal."""
+        def sat(_unused, expr, lo=SMIN, hi=SMAX):
             s = Signal(signed(STATE_W))
             with m.If(expr > hi):
                 m.d.comb += s.eq(hi)
@@ -241,9 +272,10 @@ class Vocoder(wiring.Component):
         def reg(name):
             return Signal(signed(STATE_W), name=name)
 
-        # band state registers (loaded from / stored to RAM per band)
-        names = ["m_lp1", "m_bp1", "m_lp2", "m_bp2", "c_lp1", "c_bp1", "c_lp2", "c_bp2", "env"]
-        r = {k: reg(k) for k in names}
+        st = {k: reg(k) for k in ["lp1", "bp1", "lp2", "bp2"]}     # current band, current pass
+        env = reg("env")                                          # voice pass: this band's envelope
+        esrc = reg("esrc")                                        # carrier pass: shifted envelope
+        gain = reg("gain")                                        # carrier pass: smoothed VCA gain
         sib = {k: reg("s_" + k) for k in ["s1a", "s2a", "s1b", "s2b"]}
         tmp_v = Signal(signed(32))
         bpt = Signal(signed(30))
@@ -253,15 +285,36 @@ class Vocoder(wiring.Component):
         ya = Signal(signed(36))
         yb = Signal(signed(36))
         band = Signal(range(n))
+        car = Signal()                                            # 0: voice pass, 1: carrier pass
 
-        m.submodules.mem = mem = Memory(shape=unsigned(STATE_W * len(names)), depth=n, init=[])
-        rport = mem.read_port()
-        wport = mem.write_port()
+        def mem(name, words):
+            mm = Memory(shape=unsigned(STATE_W * words), depth=n, init=[])
+            m.submodules[name] = mm
+            rp, wp = mm.read_port(), mm.write_port()
+            m.d.comb += rp.en.eq(1)
+            return rp, wp
+
+        mrd, mwr = mem("mod_mem", 4)
+        crd, cwr = mem("car_mem", 5)
+        erd, ewr = mem("env_mem", 1)
+        filt = Cat(*[st[k] for k in ["lp1", "bp1", "lp2", "bp2"]])
+
+        # source band for the carrier pass
+        src = Signal(signed(7))
+        m.d.comb += src.eq(band - self.shift)
+        src_ok = Signal()
+        src_ix = Signal(range(n))
+        mute = Signal()
         m.d.comb += [
-            rport.en.eq(1),
-            rport.addr.eq(band),
-            wport.addr.eq(band),
-            wport.data.eq(Cat(*[r[k] for k in names])),
+            mute.eq(self.mute_mask.bit_select(band, 1)),
+            src_ix.eq(src[:4]),                                   # mod 16 (rotate)
+            src_ok.eq((self.rotate | ((src >= 0) & (src < n))) & ~mute),
+        ]
+        m.d.comb += [
+            mrd.addr.eq(band), crd.addr.eq(band),
+            erd.addr.eq(Mux(car, src_ix, band)),
+            mwr.addr.eq(band), cwr.addr.eq(band), ewr.addr.eq(band),
+            mwr.data.eq(filt), cwr.data.eq(Cat(filt, gain)), ewr.data.eq(env),
         ]
 
         fb = Signal(signed(18))
@@ -274,11 +327,10 @@ class Vocoder(wiring.Component):
         b_r = Signal(signed(32))
         p_r = Signal(signed(50))
         m.d.sync += p_r.eq(a_r * b_r)
-        ps = Signal(signed(34))          # product >> COEF_FRAC
-        ps15 = Signal(signed(35))        # product >> 15 (Q15 coefficients)
+        ps = Signal(signed(34))
+        ps15 = Signal(signed(35))
         m.d.comb += [ps.eq(p_r >> COEF_FRAC), ps15.eq(p_r >> 15)]
 
-        # programs: (operand a, operand b, consume(m) -> None)
         def stage_ops(x_in, lp, bp, f, q):
             return [
                 (f, bp, lambda: m.d.sync.__iadd__(lp.eq(sat(None, lp + ps)))),
@@ -286,23 +338,29 @@ class Vocoder(wiring.Component):
                 (f, hp, lambda: m.d.sync.__iadd__(bp.eq(sat(None, bp + ps)))),
             ]
 
+        def path_ops(x_in):
+            return (stage_ops(x_in, st["lp1"], st["bp1"], fb, qb)
+                    + stage_ops(st["bp1"], st["lp2"], st["bp2"], fb, qb))
+
         rect = Signal(signed(STATE_W + 1))
-        m.d.comb += rect.eq(Mux(r["m_bp2"] < 0, -r["m_bp2"], r["m_bp2"]))
+        m.d.comb += rect.eq(Mux(st["bp2"] < 0, -st["bp2"], st["bp2"]))
         rect_s = sat(None, rect)
+        k_env = Signal(unsigned(16))
+        m.d.comb += k_env.eq(Mux(rect_s > env, self.env_atk, self.env_rel))
+        frozen = Signal()
+        m.d.comb += frozen.eq(self.freeze | self.freeze_mask.bit_select(band, 1))
 
         def env_consume():
-            with m.If(~self.freeze):
-                m.d.sync += r["env"].eq(sat(None, r["env"] + ps))
+            with m.If(~frozen):
+                m.d.sync += env.eq(sat(None, env + ps))
 
-        band_prog = (
-            stage_ops(xm, r["m_lp1"], r["m_bp1"], fb, qb)
-            + stage_ops(r["m_bp1"], r["m_lp2"], r["m_bp2"], fb, qb)
-            + stage_ops(xc, r["c_lp1"], r["c_bp1"], fb, qb)
-            + stage_ops(r["c_bp1"], r["c_lp2"], r["c_bp2"], fb, qb)
-            + [(self.env_coef, rect_s - r["env"], env_consume),
-               (r["env"] >> VCA_SHIFT, r["c_bp2"] >> VCA_SHIFT,
-                lambda: m.d.sync.__iadd__(acc.eq(acc + p_r)))]
-        )
+        voice_prog = path_ops(xm) + [(k_env, rect_s - env, env_consume)]
+        car_prog = path_ops(xc) + [
+            (GAIN_SLEW, esrc - gain, lambda: m.d.sync.__iadd__(gain.eq(sat(None, gain + ps)))),
+            (gain >> VCA_SHIFT, st["bp2"] >> VCA_SHIFT,
+             lambda: m.d.sync.__iadd__(acc.eq(acc + p_r))),
+        ]
+
         def tpt_ops(x_in, s1, s2, c1, a0, g):
             def c_v():
                 m.d.sync += tmp_v.eq(x_in - ps15 - s2)
@@ -317,10 +375,8 @@ class Vocoder(wiring.Component):
                 (g, bpt, lambda: m.d.sync.__iadd__(s2.eq(sat(None, s2 + 2 * ps)))),
             ]
 
-        sib_prog = (
-            tpt_ops(xm, sib["s1a"], sib["s2a"], *SIB_STAGES[0])
-            + tpt_ops(hp, sib["s1b"], sib["s2b"], *SIB_STAGES[1])
-        )
+        sib_prog = (tpt_ops(xm, sib["s1a"], sib["s2a"], *SIB_STAGES[0])
+                    + tpt_ops(hp, sib["s1b"], sib["s2b"], *SIB_STAGES[1]))
 
         voc = Signal(signed(18))
         sib_o = Signal(signed(18))
@@ -363,6 +419,10 @@ class Vocoder(wiring.Component):
                     consume()
                     m.next = nxt
 
+        def unpack(word):
+            return [st[k].eq(word[STATE_W * j: STATE_W * (j + 1)].as_signed())
+                    for j, k in enumerate(["lp1", "bp1", "lp2", "bp2"])]
+
         with m.FSM():
             with m.State("IDLE"):
                 m.d.comb += self.i.ready.eq(1)
@@ -370,19 +430,31 @@ class Vocoder(wiring.Component):
                     m.d.sync += [
                         xm.eq(self.i.payload[0].as_value().as_signed() << IN_SHIFT),
                         xc.eq(self.i.payload[1].as_value().as_signed() << IN_SHIFT),
-                        acc.eq(0),
-                        band.eq(0),
+                        acc.eq(0), band.eq(0), car.eq(0),
                     ]
                     m.next = "RD"
-            with m.State("RD"):                 # RAM read of band state (sync port)
+            with m.State("RD"):                 # sync RAM read of the band's state
                 m.next = "LD"
             with m.State("LD"):
-                m.d.sync += [r[k].eq(rport.data[STATE_W * j: STATE_W * (j + 1)].as_signed())
-                             for j, k in enumerate(names)]
-                m.next = "B0_L"
-            emit(band_prog, "B", "ST")
-            with m.State("ST"):
-                m.d.comb += wport.en.eq(1)
+                with m.If(car):
+                    m.d.sync += unpack(crd.data)
+                    m.d.sync += gain.eq(crd.data[STATE_W * 4:].as_signed())
+                    m.d.sync += esrc.eq(Mux(src_ok, erd.data.as_signed(), 0))
+                    m.next = "C0_L"
+                with m.Else():
+                    m.d.sync += unpack(mrd.data)
+                    m.d.sync += env.eq(erd.data.as_signed())
+                    m.next = "V0_L"
+            emit(voice_prog, "V", "VST")
+            with m.State("VST"):
+                m.d.comb += [mwr.en.eq(1), ewr.en.eq(1)]
+                m.d.sync += band.eq(band + 1)
+                with m.If(band == n - 1):
+                    m.d.sync += car.eq(1)
+                m.next = "RD"
+            emit(car_prog, "C", "CST")
+            with m.State("CST"):
+                m.d.comb += cwr.en.eq(1)
                 with m.If(band == n - 1):
                     m.next = "S0_L"
                 with m.Else():

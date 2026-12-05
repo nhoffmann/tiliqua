@@ -127,13 +127,98 @@ class ModelTests(unittest.TestCase):
         self.assertTrue(np.array_equal(m.env, env))
 
 
+class DrasticTests(unittest.TestCase):
+    """Band shift / rotate, per-band freeze, mute, attack / release."""
+
+    def band_energy(self, y):
+        """Energy of the band-sum output per vocoder band (FFT bins grouped by
+        nearest band centre)."""
+        _, _, centres = V.band_coefs()
+        spec = np.abs(np.fft.rfft(y.astype(float) * np.hanning(len(y)))) ** 2
+        f = np.fft.rfftfreq(len(y), 1 / FS)
+        e = np.zeros(V.N_BANDS)
+        ok = (f > 80) & (f < 9000)
+        idx = np.argmin(np.abs(np.log(f[ok, None]) - np.log(centres[None, :])), axis=1)
+        np.add.at(e, idx, spec[ok])
+        return e
+
+    def tone_through(self, band, n=12000, **params):
+        _, _, centres = V.band_coefs()
+        t = np.arange(n)
+        xm = np.round(12000 * np.sin(2 * np.pi * centres[band] * t / FS)).astype(np.int64)
+        rng = np.random.default_rng(3)
+        xc = np.round(rng.normal(0, 6000, n)).astype(np.int64)        # flat carrier
+        return vocoder_model(xm, xc, sib_level=0, **params)[n // 2:, 2]
+
+    def test_band_shift_moves_formant(self):
+        for shift in (0, 4, -3):
+            with self.subTest(shift=shift):
+                e = self.band_energy(self.tone_through(7, shift=shift))
+                self.assertEqual(int(np.argmax(e)), 7 + shift)
+
+    def test_shift_out_of_range_is_silent_unless_rotated(self):
+        rms = lambda v: np.sqrt(np.mean(v.astype(float) ** 2))
+        y = self.tone_through(14, shift=5)
+        self.assertLess(rms(y), 0.1 * rms(self.tone_through(14)))     # only filter-skirt leakage left
+        e = self.band_energy(self.tone_through(14, shift=5, rotate=1))
+        self.assertEqual(int(np.argmax(e)), (14 + 5) % 16)
+
+    def test_mute_mask(self):
+        e0 = self.band_energy(self.tone_through(7))
+        e1 = self.band_energy(self.tone_through(7, mute_mask=1 << 7))
+        self.assertLess(e1[7], 0.1 * e0[7])      # band 7 > 10 dB down (neighbours 6 / 8 still reach in)
+
+    def test_per_band_freeze(self):
+        xm, xc = signals(6000)
+        m = VocoderModel()
+        for k in range(3000):
+            m.step(int(xm[k]), int(xc[k]))
+        env = m.env.copy()
+        mask = 0b0000_0011_0000_0100
+        for k in range(3000, 6000):
+            m.step(0, int(xc[k]), freeze_mask=mask)
+        held = [(mask >> b) & 1 == 1 for b in range(V.N_BANDS)]
+        self.assertTrue(np.array_equal(m.env[held], env[held]))
+        self.assertTrue(np.all(m.env[~np.array(held)] < env[~np.array(held)] // 4 + 1))
+
+    def test_shift_change_glides(self):
+        """A shift jump moves each band's VCA gain at most GAIN_SLEW / 65536 of
+        the remaining distance per sample: no gain step."""
+        xm, xc = signals(6000)
+        m = VocoderModel()
+        hist = []
+        for k in range(6000):
+            m.step(int(xm[k]), int(xc[k]), shift=0 if k < 3000 else 6, mute_mask=0 if k < 4000 else 0xFFFF)
+            hist.append(m.g.copy())
+        d = np.abs(np.diff(np.array(hist), axis=0))
+        bound = (V.GAIN_SLEW / 65536) * np.abs(np.array(hist)).max() + 2
+        self.assertLessEqual(d.max(), bound)
+
+    def test_attack_release(self):
+        """Instant attack follows the rectified band at once; a 1-coefficient
+        release barely decays in 2000 samples."""
+        n = 4000
+        xm = np.zeros(n, dtype=np.int64)
+        xm[100:2000] = np.round(15000 * np.sin(2 * np.pi * 700 * np.arange(1900) / FS))
+        _, xc = signals(n)
+        m = VocoderModel()
+        peak = 0
+        for k in range(n):
+            m.step(int(xm[k]), int(xc[k]), env_atk=65535, env_rel=1)
+            if k == 1999:
+                peak = int(m.env.max())
+        self.assertGreater(peak, 1 << 22)
+        self.assertGreater(int(m.env.max()), 0.95 * peak)
+
+
 class BlockTests(unittest.TestCase):
 
     def test_block_matches_model(self):
         xm, xc = signals(250, seed=1)
         xm[100] = 32767
         xm[101] = -32768
-        params = dict(level=30000, sib_level=12000, env_coef=900)
+        params = dict(level=30000, sib_level=12000, env_atk=4000, env_rel=60, shift=-3,
+                      freeze_mask=0x0410, mute_mask=0x8001)
         got = run_block(xm, xc, params)
         exp = vocoder_model(xm, xc, **params)
         self.assertTrue(np.array_equal(got, exp))
@@ -146,9 +231,12 @@ class RenderTests(unittest.TestCase):
         xm, xc = signals(6000, seed=2)
         frames = np.zeros((len(xm), 4), dtype=np.int16)
         frames[:, 0], frames[:, 1] = xm, xc
-        y, rec = block_render.render("top.tq_vx.vocoder:Vocoder", frames)
-        self.assertEqual(len(rec), len(xm))
-        self.assertTrue(np.array_equal(y[:, :3], vocoder_model(xm, xc)))
+        for params in ({}, dict(shift=5, rotate=1, env_atk=65535, env_rel=20,
+                                freeze_mask=0x00F0, mute_mask=0x0101)):
+            with self.subTest(params=params):
+                y, rec = block_render.render("top.tq_vx.vocoder:Vocoder", frames, params=params)
+                self.assertEqual(len(rec), len(xm))
+                self.assertTrue(np.array_equal(y[:, :3], vocoder_model(xm, xc, **params)))
 
 
 if __name__ == "__main__":

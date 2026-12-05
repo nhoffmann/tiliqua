@@ -10,7 +10,7 @@ import numpy as np
 from amaranth.sim import Simulator
 
 from top.tq_vx import block_render, gate
-from top.tq_vx.gate import NoiseGate, gate_model
+from top.tq_vx.gate import GateModel, NoiseGate, gate_model
 
 MASK = 0xFFFF
 
@@ -146,3 +146,92 @@ class RenderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def run_block_sched(x, sched):
+    """Amaranth block with per-sample parameter changes -> (y, gain)."""
+    dut = NoiseGate()
+    out = []
+
+    async def tb(ctx):
+        ctx.set(dut.o.ready, 1)
+        for k, s in enumerate(x):
+            for name, v in sched.get(k, {}).items():
+                ctx.set(getattr(dut, name), v)
+            ctx.set(dut.i.payload.as_value(), int(s) & MASK)
+            ctx.set(dut.i.valid, 1)
+            while not ctx.get(dut.i.ready):
+                await ctx.tick()
+            await ctx.tick()
+            ctx.set(dut.i.valid, 0)
+            while not ctx.get(dut.o.valid):
+                await ctx.tick()
+            out.append((to_signed(ctx.get(dut.o.payload.as_value())), ctx.get(dut.gain)))
+            await ctx.tick()
+
+    sim = Simulator(dut)
+    sim.add_clock(1 / 60e6)
+    sim.add_testbench(tb)
+    sim.run()
+    return np.array(out)
+
+
+def tone(n, amp=12000):
+    return np.round(amp * np.sin(2 * np.pi * 220 * np.arange(n) / 48000)).astype(np.int64)
+
+
+class ChopperTests(unittest.TestCase):
+
+    def test_chop_pattern(self):
+        """Period 1000, duty 1/4: gain ~1 in the first 250 samples of every
+        period, ~0 in the rest (edge 0 = fastest)."""
+        x = tone(6000)
+        _, g, _ = gate_model(x, {1000: dict(chop=1)}, threshold=0, chop_period=1000,
+                             chop_duty=64, chop_edge=0)
+        for p in range(1, 5):
+            a = 1000 + 1000 * p
+            self.assertTrue(np.all(g[a + 20:a + 240] == 1 << 16), p)
+            self.assertTrue(np.all(g[a + 280:a + 990] == 0), p)
+
+    def test_sync_restarts_phase(self):
+        x = tone(6000)
+        _, g, _ = gate_model(x, {500: dict(chop=1), 2300: dict(chop_sync=1)}, threshold=0,
+                             chop_period=1000, chop_duty=128, chop_edge=0)
+        # without the sync, 2300 would be in the off half (phase 800); with it the
+        # gate reopens right away
+        self.assertEqual(g[2330], 1 << 16)
+
+    def test_edges_never_jump(self):
+        """Chop edges go through the gain one-pole: with edge 2 the gain moves at
+        most a quarter of full scale per sample (edge 0 is a one-sample step,
+        the deliberately hardest setting)."""
+        x = tone(8000)
+        _, g, _ = gate_model(x, {0: dict(chop=1)}, threshold=0, chop_period=700,
+                             chop_duty=100, chop_edge=2)
+        self.assertLessEqual(np.abs(np.diff(g)).max(), (1 << 16) // 4 + 1)
+
+    def test_gate_still_applies_while_chopping(self):
+        x = np.zeros(30000, dtype=np.int64)          # silence: the gate closes
+        _, g, _ = gate_model(x, {100: dict(chop=1)}, chop_period=1000, chop_duty=200)
+        self.assertTrue(np.all(g[27000:] == 0))
+
+    def test_block_matches_model_with_chopper(self):
+        n = 2500
+        x = tone(n)
+        sched = {0: dict(threshold=0), 200: dict(chop=1, chop_period=300, chop_duty=90, chop_edge=1),
+                 900: dict(chop_sync=1), 910: dict(chop_sync=0, chop_duty=200, chop_edge=5),
+                 1700: dict(chop=0), 2000: dict(chop=1, chop_period=0)}
+        got = run_block_sched(x, sched)
+        m = GateModel()
+        exp = np.array([m.step(int(v), **sched.get(k, {}))[:2] for k, v in enumerate(x)])
+        self.assertTrue(np.array_equal(got, exp))
+
+    @unittest.skipUnless(shutil.which("verilator"), "verilator not installed")
+    def test_render_matches_model_with_chopper(self):
+        x = tone(9000)
+        frames = np.zeros((len(x), 4), dtype=np.int16)
+        frames[:, 0] = x
+        params = dict(threshold=0, chop=1, chop_period=1500, chop_duty=96, chop_edge=2)
+        y, _ = block_render.render("top.tq_vx.gate:NoiseGate4", frames, params=params)
+        ry, _, _ = gate_model(x, **params)
+        self.assertTrue(np.array_equal(y[:, 0], ry))

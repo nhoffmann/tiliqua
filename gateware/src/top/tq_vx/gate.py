@@ -17,8 +17,15 @@ Per sample ``x`` (raw signed 16-bit, ASQ), in this order:
    from zero so the gain reaches its target exactly (unity = bit-exact
    passthrough, floor 0 = silence). This ramp also smooths every parameter
    change (threshold / floor jumps never click).
+   Chopper (performance key, ``chop`` = 1): the gain target is forced to 0
+   outside the first ``(chop_period * chop_duty) >> 8`` samples of every
+   ``chop_period`` (rhythmic gate chop; period from MIDI clock in the
+   integration). The phase restarts on a rising ``chop`` or ``chop_sync``.
+   While chopping both ramps use the shift ``chop_edge`` (0 = hardest edge,
+   still stepped by the one-pole: no click; larger = swells).
 4. Output: ``y = clamp((x * gain + 2**15) >> 16)`` (rounded, so a fading
    gain ends in 0, not -1) with the gain updated from this same sample.
+5. Chopper phase advance: ``phase + 1``, wrapping at ``chop_period``.
 
 Units: ``threshold`` linear magnitude in raw sample units (32767 = full
 scale), ``floor`` and the gain 16-bit fraction (``1 << 16`` = 1.0), ``hold`` in
@@ -48,7 +55,8 @@ HYST_SHIFT = 1          # close threshold = threshold >> 1 (-6 dB)
 
 # Defaults (firmware will own them later): -45 dBFS, 50 ms hold, attack
 # 16 samples (0.3 ms), release 2048 samples (43 ms), full mute.
-DEFAULTS = dict(threshold=184, hold=2400, attack=4, release=11, floor=0)
+DEFAULTS = dict(threshold=184, hold=2400, attack=4, release=11, floor=0,
+                chop=0, chop_sync=0, chop_period=6000, chop_duty=128, chop_edge=3)
 
 
 def _step(diff, shift):
@@ -58,42 +66,64 @@ def _step(diff, shift):
     return diff >> shift
 
 
-def gate_model(x, threshold=DEFAULTS["threshold"], hold=DEFAULTS["hold"],
-               attack=DEFAULTS["attack"], release=DEFAULTS["release"], floor=DEFAULTS["floor"]):
-    """Bit-exact reference. ``x``: int sequence (raw samples). Returns int arrays
-    ``(y, gain, env)`` per sample (gain in 1 << 16 units, env raw magnitude)."""
-    n = len(x)
-    y = np.zeros(n, dtype=np.int64)
-    g_out = np.zeros(n, dtype=np.int64)
-    e_out = np.zeros(n, dtype=np.int64)
-    env = 0
-    is_open = False
-    holdc = 0
-    acc = (1 << GAIN_BITS) << GAIN_FRAC      # start open at unity (no fade-in click)
-    thr_close = threshold >> HYST_SHIFT
-    for k in range(n):
-        s = int(x[k])
+class GateModel:
+    """Bit-exact reference with state: ``step(x, **params)`` per sample ->
+    ``(y, gain, env)``."""
+
+    def __init__(self, **params):
+        self.p = dict(DEFAULTS, **params)
+        self.env = 0
+        self.is_open = False
+        self.holdc = 0
+        self.acc = (1 << GAIN_BITS) << GAIN_FRAC      # start open at unity (no fade-in click)
+        self.phase = 0
+        self.was_chop = 0
+        self.was_sync = 0
+
+    def step(self, s, **params):
+        p = self.p
+        p.update(params)
         ax = min(abs(s), HI)
-        if (ax << ENV_FRAC) > env:
-            env = ax << ENV_FRAC
+        if (ax << ENV_FRAC) > self.env:
+            self.env = ax << ENV_FRAC
         else:
-            env -= env >> ENV_RELEASE
-        e = env >> ENV_FRAC
-        if e >= threshold:
-            is_open = True
-            holdc = hold
-        elif holdc:
-            holdc -= 1
-        elif e < thr_close:
-            is_open = False
-        target = ((1 << GAIN_BITS) if is_open else floor) << GAIN_FRAC
-        diff = target - acc
-        acc += _step(diff, attack if diff > 0 else release)
-        gain = acc >> GAIN_FRAC
-        y[k] = min(max((s * gain + (1 << (GAIN_BITS - 1))) >> GAIN_BITS, LO), HI)
-        g_out[k] = gain
-        e_out[k] = e
-    return y, g_out, e_out
+            self.env -= self.env >> ENV_RELEASE
+        e = self.env >> ENV_FRAC
+        if e >= p["threshold"]:
+            self.is_open = True
+            self.holdc = p["hold"]
+        elif self.holdc:
+            self.holdc -= 1
+        elif e < (p["threshold"] >> HYST_SHIFT):
+            self.is_open = False
+        chop, sync = int(bool(p["chop"])), int(bool(p["chop_sync"]))
+        if (chop and not self.was_chop) or (sync and not self.was_sync):
+            self.phase = 0
+        self.was_chop, self.was_sync = chop, sync
+        target = (1 << GAIN_BITS) if self.is_open else p["floor"]
+        up, down = p["attack"], p["release"]
+        if chop:
+            if self.phase >= (p["chop_period"] * p["chop_duty"]) >> 8:
+                target = 0
+            up = down = p["chop_edge"]
+        diff = (target << GAIN_FRAC) - self.acc
+        self.acc += _step(diff, up if diff > 0 else down)
+        gain = self.acc >> GAIN_FRAC
+        y = min(max((s * gain + (1 << (GAIN_BITS - 1))) >> GAIN_BITS, LO), HI)
+        if chop:
+            self.phase = 0 if self.phase + 1 >= max(p["chop_period"], 1) else self.phase + 1
+        else:
+            self.phase = 0
+        return y, gain, e
+
+
+def gate_model(x, sched=None, **params):
+    """``x``: int sequence (raw samples); ``params`` from sample 0, ``sched``
+    {index: params} changes. Returns int arrays ``(y, gain, env)``."""
+    m = GateModel(**params)
+    out = np.array([m.step(int(v), **(sched or {}).get(k, {})) for k, v in enumerate(x)],
+                   dtype=np.int64).reshape(-1, 3)
+    return out[:, 0], out[:, 1], out[:, 2]
 
 
 class NoiseGate(wiring.Component):
@@ -108,6 +138,11 @@ class NoiseGate(wiring.Component):
     attack: In(unsigned(4), init=DEFAULTS["attack"])
     release: In(unsigned(5), init=DEFAULTS["release"])
     floor: In(unsigned(17), init=DEFAULTS["floor"])
+    chop: In(1, init=DEFAULTS["chop"])
+    chop_sync: In(1, init=DEFAULTS["chop_sync"])
+    chop_period: In(unsigned(17), init=DEFAULTS["chop_period"])
+    chop_duty: In(unsigned(8), init=DEFAULTS["chop_duty"])
+    chop_edge: In(unsigned(4), init=DEFAULTS["chop_edge"])
 
     # telemetry (menu meters, renders)
     gain: Out(unsigned(17))
@@ -139,16 +174,30 @@ class NoiseGate(wiring.Component):
         with m.Else():
             m.d.comb += ax.eq(x)
 
+        # chopper
+        phase = Signal(unsigned(17))
+        was_chop = Signal()
+        was_sync = Signal()
+        on_len = Signal(unsigned(17))
+        m.d.comb += on_len.eq((self.chop_period * self.chop_duty) >> 8)
+        chop_off = Signal()
+        m.d.comb += chop_off.eq(self.chop & (phase >= on_len))
+        sh_up = Signal(unsigned(5))
+        sh_dn = Signal(unsigned(5))
+        m.d.comb += [sh_up.eq(Mux(self.chop, self.chop_edge, self.attack)),
+                     sh_dn.eq(Mux(self.chop, self.chop_edge, self.release))]
+
         # 3. gain step toward target, rounded away from zero
         target = Signal(unsigned(GAIN_BITS + 1 + GAIN_FRAC))
-        m.d.comb += target.eq(Mux(is_open, (1 << GAIN_BITS) << GAIN_FRAC, self.floor << GAIN_FRAC))
+        m.d.comb += target.eq(Mux(chop_off, 0,
+                                  Mux(is_open, (1 << GAIN_BITS) << GAIN_FRAC, self.floor << GAIN_FRAC)))
         diff = Signal(signed(GAIN_BITS + 3 + GAIN_FRAC))
         m.d.comb += diff.eq(target - acc)
         up = Signal(signed(diff.shape().width + 1))
         down = Signal.like(up)
         m.d.comb += [
-            up.eq((diff + ((Const(1, unsigned(16)) << self.attack) - 1)) >> self.attack),
-            down.eq(diff >> self.release),
+            up.eq((diff + ((Const(1, unsigned(32)) << sh_up) - 1)) >> sh_up),
+            down.eq(diff >> sh_dn),
         ]
 
         # 4. output
@@ -183,12 +232,22 @@ class NoiseGate(wiring.Component):
                     m.d.sync += holdc.eq(holdc - 1)
                 with m.Elif(e < (self.threshold >> HYST_SHIFT)):
                     m.d.sync += is_open.eq(0)
+                with m.If((self.chop & ~was_chop) | (self.chop_sync & ~was_sync)):
+                    m.d.sync += phase.eq(0)
+                m.d.sync += [was_chop.eq(self.chop), was_sync.eq(self.chop_sync)]
                 m.next = "GAIN"
             with m.State("GAIN"):
                 m.d.sync += acc.eq(acc + Mux(diff > 0, up, down))
                 m.next = "OUT"
             with m.State("OUT"):
                 m.d.sync += self.o.payload.as_value().eq(y)
+                with m.If(self.chop):
+                    with m.If(phase + 1 >= Mux(self.chop_period == 0, 1, self.chop_period)):
+                        m.d.sync += phase.eq(0)
+                    with m.Else():
+                        m.d.sync += phase.eq(phase + 1)
+                with m.Else():
+                    m.d.sync += phase.eq(0)
                 m.next = "SEND"
             with m.State("SEND"):
                 m.d.comb += self.o.valid.eq(1)
@@ -210,11 +269,16 @@ class NoiseGate4(wiring.Component):
     attack: In(unsigned(4), init=DEFAULTS["attack"])
     release: In(unsigned(5), init=DEFAULTS["release"])
     floor: In(unsigned(17), init=DEFAULTS["floor"])
+    chop: In(1, init=DEFAULTS["chop"])
+    chop_sync: In(1, init=DEFAULTS["chop_sync"])
+    chop_period: In(unsigned(17), init=DEFAULTS["chop_period"])
+    chop_duty: In(unsigned(8), init=DEFAULTS["chop_duty"])
+    chop_edge: In(unsigned(4), init=DEFAULTS["chop_edge"])
 
     def elaborate(self, platform):
         m = Module()
         m.submodules.gate = gate = NoiseGate()
-        for p in ("threshold", "hold", "attack", "release", "floor"):
+        for p in DEFAULTS:
             m.d.comb += getattr(gate, p).eq(getattr(self, p))
 
         dry = Signal(signed(W))

@@ -11,6 +11,7 @@ pub mod handlers;
 tiliqua_lib::impl_tick!(Clint);
 
 pub mod options;
+pub mod params;
 pub mod vx;
 
 #[cfg(feature = "stack_watch")]

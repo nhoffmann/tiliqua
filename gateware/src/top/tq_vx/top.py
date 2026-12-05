@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: CERN-OHL-S-2.0
 """
-TQ-VX: live vocal chain (skeleton).
+TQ-VX: live vocal chain.
 
     .. code-block:: text
 
@@ -10,35 +10,35 @@ TQ-VX: live vocal chain (skeleton).
            ┌────┐
            │in0 │◄─ mic (via external preamp)
            │in1 │◄─ delay time CV (not used yet)
-           │in2 │◄─ CV (not used yet)
+           │in2 │◄─ external carrier (CARRIER source in2)
            │in3 │◄─ CV (not used yet)
            └────┘
            ┌────┐
-           │out0│─► spare (silent)
-           │out1│─► vocal envelope CV (silent for now)
-           │out2│─► gate CV (silent for now)
+           │out0│─► carrier
+           │out1│─► vocal envelope CV (0..5V)
+           │out2│─► gate CV (5V while open)
            │out3│─► main mono audio out
            └────┘
 
-Skeleton build (phase 0): the mic input in0 goes through the output level
-(smoothed in gateware) to out3. No noise gate, carrier, vocoder or effects yet.
-MIDI (TRS jack; no USB host, dropped for FPGA space) is decoded and shown on the serial port with
-`serial-debug`; CC 7 sets the level.
+mic -> gate -> comp -> drive -> dry + vocoder -> stutter -> delay -> out
+level -> limiter -> out3. MIDI (TRS): notes play the 4-voice carrier; the
+FX octave (MIDI page) is reserved for performance keys. CC 7 = out level.
 
     .. code-block:: text
 
-        Page    Parameter     CC  Description
-        ────    ─────────     ──  ───────────
-        HELP    scroll         -  scroll help text up/down
-
-        OUT     level          7  main output level (0 .. 1.0, unity at 1.0)
-
-        MISC    cc-highlight   -  highlight changed on CC input
-        MISC    midi-ch        -  filter MIDI to specific channel (default: all)
-        MISC    usb-host       -  (no effect: USB host removed; menu cleanup in phase 4)
-        MISC    serial-debug   -  dump MIDI data out serial port
-        MISC    save-opts      -  save the options to flash
-        MISC    wipe-opts      -  reset all options to defaults
+        Page     Parameters
+        ────     ──────────
+        GATE     threshold hold attack release range, chop (ms duty edge)
+        COMP     threshold ratio attack release makeup
+        DRIVE    mode gain bias mix trim auto-trim bits decimate
+        CARRIER  transpose fine spread level saw pulse pw sub noise source
+        VOCODER  level sibilance attack release shift rotate freeze
+        MIX      dry vocoder
+        STUTTER  hold mode length speed
+        DELAY    time feedback (to 200%: runaway) level freeze
+        OUT      level, limiter ceiling / release
+        MIDI     channel fx-octave bend-range
+        MISC     cc-highlight serial-debug save-opts wipe-opts
 
 """
 
@@ -82,15 +82,6 @@ class VxPeripheral(wiring.Component):
     class MidiRead(csr.Register, access="r"):
         msg: csr.Field(csr.action.R, unsigned(32))
 
-    class UsbMidiHost(csr.Register, access="w"):
-        """USB MIDI host settings."""
-        # 0 = off. 1 = enable VBUS and forward USB MIDI.
-        host:     csr.Field(csr.action.W, unsigned(1))
-
-    class UsbMidiCfg(csr.Register, access="w"):
-        # Hardcoded MIDI streaming endpoint location (device specific)
-        value: csr.Field(csr.action.W, unsigned(4))
-
     class MidiChannelFilter(csr.Register, access="w"):
         """Channel filter. 0 = no filter, 1..16 = single MIDI channel."""
         value: csr.Field(csr.action.W, unsigned(5))
@@ -102,17 +93,11 @@ class VxPeripheral(wiring.Component):
         self._param         = regs.add("param",          self.Param(),             offset=0x00)
         self._midi_write    = regs.add("midi_write",     self.MidiWrite(),         offset=0x04)
         self._midi_read     = regs.add("midi_read",      self.MidiRead(),          offset=0x08)
-        self._midi_host     = regs.add("usb_midi_host",  self.UsbMidiHost(),       offset=0x0C)
-        self._midi_cfg      = regs.add("usb_midi_cfg",   self.UsbMidiCfg(),        offset=0x10)
-        self._midi_endp     = regs.add("usb_midi_endp",  self.UsbMidiCfg(),        offset=0x14)
         self._midi_ch_filt  = regs.add("midi_ch_filter", self.MidiChannelFilter(), offset=0x18)
         self._bridge = csr.Bridge(regs.as_memory_map())
         super().__init__({
             "bus": In(csr.Signature(addr_width=regs.addr_width, data_width=regs.data_width)),
             "i_midi": In(stream.Signature(midi.MidiMessage)),
-            "usb_midi_host": Out(1),
-            "usb_midi_cfg_id": Out(4),
-            "usb_midi_endpt_id": Out(4),
         })
         self.bus.memory_map = self._bridge.bus.memory_map
 
@@ -128,13 +113,6 @@ class VxPeripheral(wiring.Component):
             self.core.param.payload.index.eq(self._param.f.index.w_data),
         ]
 
-        # USB MIDI flags
-        with m.If(self._midi_host.f.host.w_stb):
-            m.d.sync += self.usb_midi_host.eq(self._midi_host.f.host.w_data)
-        with m.If(self._midi_cfg.f.value.w_stb):
-            m.d.sync += self.usb_midi_cfg_id.eq(self._midi_cfg.f.value.w_data)
-        with m.If(self._midi_endp.f.value.w_stb):
-            m.d.sync += self.usb_midi_endpt_id.eq(self._midi_endp.f.value.w_data)
 
         m.submodules.midi_ch_filt = midi_ch_filt = midi.MidiChannelFilter()
         wiring.connect(m, wiring.flipped(self.i_midi), midi_ch_filt.i)
@@ -192,8 +170,8 @@ class VxSoc(TiliquaSoc):
 
     # Stored in manifest and used by bootloader for brief summary of each bitstream.
     bitstream_help = BitstreamHelp(
-        brief="TQ-VX: live vocal chain (skeleton)",
-        io_left=['mic in', 'cv: delay time', 'cv', 'cv', '', 'cv: vocal env', 'gate', 'out'],
+        brief="TQ-VX: live vocal chain (vocoder, drive, stutter, delay)",
+        io_left=['mic in', 'cv: delay time', 'ext carrier', 'cv', 'carrier', 'cv: vocal env', 'gate', 'out'],
         io_right=['navigate menu', '', 'video out', '', '', 'TRS MIDI in']
     )
 
@@ -257,8 +235,7 @@ class VxSoc(TiliquaSoc):
             wiring.connect(m, serialrx.o, midi_decode_trs.i)
 
             # No USB MIDI host (dropped 2026-12-05 for FPGA space, PLAN.md phase
-            # 3): TRS MIDI only, VBUS off. The UsbMidiHost / UsbMidiCfg CSRs stay
-            # for now (unused; firmware cleanup in phase 4).
+            # 3): TRS MIDI only, VBUS off.
             m.d.comb += platform.request("usb_vbus_en").o.eq(0)
             wiring.connect(m, midi_decode_trs.o, self.vx_periph.i_midi)
 

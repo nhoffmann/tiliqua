@@ -26,7 +26,7 @@ use tiliqua_hal::embedded_graphics::prelude::*;
 
 use opts::persistence::*;
 use hal::pca9635::Pca9635Driver;
-use hal::tusb322::{TUSB322Driver, TUSB322Mode, AttachedState, AccessoryType};
+use hal::tusb322::TUSB322Driver;
 use hal::i2c::{I2cBus, I2cDevice};
 use static_cell::StaticCell;
 
@@ -136,8 +136,8 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
         //
 
         let opts = &app.ui.opts;
-        app.vx.set_param(P_OUT_LEVEL, opts.out.level.value as i32);
-        app.vx.set_midi_channel_filter(opts.misc.midi_ch.value.to_filter());
+        app.params.update(&mut app.vx, opts);
+        app.vx.set_midi_channel_filter(opts.midi.channel.value.to_filter());
     });
 }
 
@@ -170,6 +170,7 @@ type Ui = ui::UI<Encoder0, EurorackPmod0, I2cDevice<'static, I2c0>, Opts>;
 struct App {
     ui: Ui,
     vx: Vx,
+    params: tiliqua_fw::params::ParamWriter,
     cc_mapper: MidiCcMapper,
     uptime_ms: u32,
     // raw MIDI words for the `serial-debug` dump, printed by the main loop
@@ -177,13 +178,12 @@ struct App {
 }
 
 impl App {
-    pub fn new(ui: Ui, mut vx: Vx) -> Self {
+    pub fn new(ui: Ui, vx: Vx) -> Self {
         let cc_mapper = build_cc_mapper(&ui.opts);
-        vx.usb_host_midi(1, 1);
-        vx.usb_host_vbus(false); // default, but set anyway...
         Self {
             ui,
             vx,
+            params: tiliqua_fw::params::ParamWriter::new(),
             cc_mapper,
             uptime_ms: 0,
             midi_log: heapless::Deque::new(),
@@ -266,10 +266,9 @@ fn main() -> ! {
     let window = bootinfo.manifest.get_option_storage_window();
 
     //
-    // Configure TUSB322 (CC controller) in DFP/Host mode
-    // This is needed if Tiliqua is connected to a device with a true USB-C to USB-C cable.
-    // It is also used for detecting (and preventing) applying VBUS if we have a host/host
-    // connection.
+    // No USB MIDI host (removed for FPGA space): keep the TUSB322 CC controller
+    // with its terminations disabled, so the port never acts as a host / DFP
+    // (also avoids the VCONN back-power edge case on early R5.1 boards).
     //
 
     let i2c0 = I2C0_BUS.init(hal::i2c::bus(I2c0::new(peripherals.I2C0)));
@@ -299,9 +298,6 @@ fn main() -> ! {
         let h_active = display.size().width;
         let v_active = display.size().height;
 
-        let mut last_attached_state = AttachedState::NotAttached;
-        let mut last_opt_host_enabled = false;
-
         loop {
 
             let (draw_options, save_opts, wipe_opts, _now) = critical_section::with(|cs| {
@@ -310,48 +306,6 @@ fn main() -> ! {
                 let save_opts = app.ui.opts.misc.save_opts.poll();
                 let wipe_opts = app.ui.opts.misc.wipe_opts.poll();
                 let now = app.uptime_ms;
-
-                // USB Host: Disable DFP terminations if `MISC->usb-host` option is off
-                //
-                // This stops us supplying VCONN on the CC pins for e-tagged cables, fixing an
-                // edge case where we may backpower VBUS due to the following bug on
-                // early Tiliqua R5.1s: https://github.com/apfaudio/tiliqua-hardware/issues/1
-
-                let opt_host_enabled = app.ui.opts.misc.usb_host.value == UsbHost::On;
-                if last_opt_host_enabled != opt_host_enabled {
-                    if opt_host_enabled {
-                        tusb322.soft_reset().ok();
-                        tusb322.set_mode(TUSB322Mode::Dfp).ok();
-                    } else {
-                        tusb322.disable_term().ok();
-                        app.vx.usb_host_vbus(false);
-                    }
-                }
-                last_opt_host_enabled = opt_host_enabled;
-
-                // Type-C hotplugging detection
-                //
-                // Only enable VBUS if the TUSB322 Type-C controller says we are attached as:
-                // - Attached.SRC
-                // - Attached.ACCESSORY && AccessoryType.DebugDfp
-                //
-                // Due to the same hardware bug as above, Tiliqua's host port in DFP mode may
-                // have the TUSB322I see some rare adapter combinations as `DebugDfp` accessories,
-                // rather than `Attached.SRC`. To work around this, we still power VBUS on `DebugDfp`.
-
-                if let Ok(ctrl) = tusb322.read_connection_status_control() {
-                    if let Ok(conn) = tusb322.read_connection_status() {
-                        if ctrl.attached_state != last_attached_state {
-                            info!("USB CC hotplug: {ctrl:?} | {conn:?}");
-                            last_attached_state = ctrl.attached_state;
-                        }
-                        let attached_src = ctrl.attached_state == AttachedState::AttachedSrc;
-                        let attached_debug_dfp =
-                            (ctrl.attached_state == AttachedState::AttachedAccessory) &&
-                            (conn.accessory == AccessoryType::DebugDfp);
-                        app.vx.usb_host_vbus(opt_host_enabled && (attached_src || attached_debug_dfp));
-                    }
-                }
 
                 (app.ui.draw() || app.ui.encoder_recently_touched(MENU_SHOW_MS),
                  save_opts,

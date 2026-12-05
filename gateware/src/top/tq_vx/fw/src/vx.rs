@@ -29,15 +29,6 @@ impl Vx {
         self.registers.midi_read().read().bits()
     }
 
-    pub fn usb_host_vbus(&mut self, enable: bool)  {
-        self.registers.usb_midi_host().write(|w| w.host().bit(enable) );
-    }
-
-    pub fn usb_host_midi(&mut self, cfg_id: u8, endpt_id: u8)  {
-        self.registers.usb_midi_cfg().write(|w| unsafe { w.value().bits(cfg_id) } );
-        self.registers.usb_midi_endp().write(|w| unsafe { w.value().bits(endpt_id) } );
-    }
-
     /// None = all channels, Some(1..16) = one channel.
     pub fn set_midi_channel_filter(&mut self, channel: Option<u8>)  {
         let value = channel.unwrap_or(0);

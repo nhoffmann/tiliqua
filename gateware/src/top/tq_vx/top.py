@@ -22,7 +22,7 @@ TQ-VX: live vocal chain (skeleton).
 
 Skeleton build (phase 0): the mic input in0 goes through the output level
 (smoothed in gateware) to out3. No noise gate, carrier, vocoder or effects yet.
-MIDI (TRS or USB host, MISC page) is decoded and shown on the serial port with
+MIDI (TRS jack; no USB host, dropped for FPGA space) is decoded and shown on the serial port with
 `serial-debug`; CC 7 sets the level.
 
     .. code-block:: text
@@ -35,7 +35,7 @@ MIDI (TRS or USB host, MISC page) is decoded and shown on the serial port with
 
         MISC    cc-highlight   -  highlight changed on CC input
         MISC    midi-ch        -  filter MIDI to specific channel (default: all)
-        MISC    usb-host       -  enable USB host MIDI (disables TRS)
+        MISC    usb-host       -  (no effect: USB host removed; menu cleanup in phase 4)
         MISC    serial-debug   -  dump MIDI data out serial port
         MISC    save-opts      -  save the options to flash
         MISC    wipe-opts      -  reset all options to defaults
@@ -51,7 +51,6 @@ from amaranth.lib.fifo import SyncFIFOBuffered
 from amaranth.lib.wiring import In, Out, connect, flipped
 from amaranth_soc import csr
 
-from guh.engines.midi import USBMIDIHost
 
 from tiliqua import midi
 from tiliqua.build import sim
@@ -252,7 +251,7 @@ class VxSoc(TiliquaSoc):
     bitstream_help = BitstreamHelp(
         brief="TQ-VX: live vocal chain (skeleton)",
         io_left=['mic in', 'cv: delay time', 'cv', 'cv', '', 'cv: vocal env', 'gate', 'out'],
-        io_right=['navigate menu', 'MIDI host', 'video out', '', '', 'TRS MIDI in']
+        io_right=['navigate menu', '', 'video out', '', '', 'TRS MIDI in']
     )
 
     def __init__(self, **kwargs):
@@ -306,27 +305,15 @@ class VxSoc(TiliquaSoc):
                 forward_rt=True)
             wiring.connect(m, serialrx.o, midi_decode_trs.i)
 
-            # USB MIDI host
-            ulpi = platform.request(platform.default_usb_connection)
-            m.submodules.usb = usb = USBMIDIHost(
-                    bus=ulpi,
-            )
-            m.submodules.midi_decode_usb = midi_decode_usb = midi.MidiDecodeUSB(
-                forward_rt=True)
-            wiring.connect(m, usb.o_midi, midi_decode_usb.i)
-
-            # Only enable VBUS if MIDI HOST is enabled.
-            vbus_o = platform.request("usb_vbus_en").o
-            with m.If(self.vx_periph.usb_midi_host):
-                wiring.connect(m, midi_decode_usb.o, self.vx_periph.i_midi)
-                m.d.comb += vbus_o.eq(1)
-            with m.Else():
-                wiring.connect(m, midi_decode_trs.o, self.vx_periph.i_midi)
-                m.d.comb += vbus_o.eq(0)
+            # No USB MIDI host (dropped 2026-12-05 for FPGA space, PLAN.md phase
+            # 3): TRS MIDI only, VBUS off. The UsbMidiHost / UsbMidiCfg CSRs stay
+            # for now (unused; firmware cleanup in phase 4).
+            m.d.comb += platform.request("usb_vbus_en").o.eq(0)
+            wiring.connect(m, midi_decode_trs.o, self.vx_periph.i_midi)
 
             # MIDI realtime messages (clock): not used yet (later: clock-synced
             # stutter / delay); drain both RT streams.
-            m.d.comb += [midi_decode_trs.o_rt.ready.eq(1), midi_decode_usb.o_rt.ready.eq(1)]
+            m.d.comb += midi_decode_trs.o_rt.ready.eq(1)
 
         else:
             # Simulation: same TRS MIDI path, serial line driven by the harness.

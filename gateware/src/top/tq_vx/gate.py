@@ -198,12 +198,11 @@ class NoiseGate(wiring.Component):
         diff = Signal(signed(GAIN_BITS + 3 + GAIN_FRAC))
         m.d.comb += diff.eq(target - acc)
         # one shifter: rising steps round up (away from zero), falling floor
+        # (registered in stages for timing: diff / shift, then the step)
         rising = Signal()
-        m.d.comb += rising.eq(diff > 0)
+        diff_r = Signal.like(diff)
         sh_g = Signal(unsigned(5))
-        m.d.comb += sh_g.eq(Mux(rising, sh_up, sh_dn))
         step = Signal(signed(diff.shape().width + 1))
-        m.d.comb += step.eq((diff + Mux(rising, (Const(1, unsigned(32)) << sh_g) - 1, 0)) >> sh_g)
 
         # 4. output
         scaled = Signal(signed(W + 2))
@@ -243,6 +242,14 @@ class NoiseGate(wiring.Component):
                     m.d.sync += phase.eq(0)
                 m.d.sync += [was_chop.eq(self.chop), was_sync.eq(self.chop_sync)]
                 m.d.sync += on_len.eq(pr >> 8)
+                m.next = "GAIN_D"
+            with m.State("GAIN_D"):
+                m.d.sync += [diff_r.eq(diff), rising.eq(diff > 0),
+                             sh_g.eq(Mux(diff > 0, sh_up, sh_dn))]
+                m.next = "GAIN_S"
+            with m.State("GAIN_S"):
+                m.d.sync += step.eq((diff_r + Mux(rising, (Const(1, unsigned(32)) << sh_g) - 1, 0))
+                                    >> sh_g)
                 m.next = "GAIN"
             with m.State("GAIN"):
                 acc_n = Signal.like(acc)

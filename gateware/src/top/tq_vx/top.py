@@ -280,11 +280,14 @@ class VxSoc(TiliquaSoc):
         # now we can freeze the memory map
         self.finalize_csr_bridge()
 
+    def make_core(self):
+        return VxCore()
+
     def elaborate(self, platform):
 
         m = Module()
 
-        m.submodules.core = core = VxCore()
+        m.submodules.core = core = self.make_core()
         self.vx_periph.core = core
 
         m.submodules.vx_periph = self.vx_periph
@@ -406,5 +409,11 @@ if __name__ == "__main__":
     this_path = os.path.dirname(os.path.realpath(__file__))
     if os.environ.get("TQVX_FW_FEATURES"):
         with_fw_features(os.environ["TQVX_FW_FEATURES"])
-    top_level_cli(VxSoc, path=this_path, archiver_callback=archiver_callback,
+    soc_cls = VxSoc
+    if os.environ.get("TQVX_PROBE"):
+        # phase 3 resource probe (all blocks in one build), see resprobe.py.
+        # Run as a script, `top` would resolve to this file: put src/ first.
+        sys.path.insert(0, os.path.abspath(os.path.join(this_path, "..", "..")))
+        from top.tq_vx.resprobe import ProbeSoc as soc_cls
+    top_level_cli(soc_cls, path=this_path, archiver_callback=archiver_callback,
                   sim_ports=vx_sim_ports, sim_harness=SIM_HARNESS)

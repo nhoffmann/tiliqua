@@ -40,6 +40,17 @@ FX octave (MIDI page) is reserved for performance keys. CC 7 = out level.
         MIDI     channel fx-octave bend-range
         MISC     cc-highlight serial-debug save-opts wipe-opts
 
+Performance keys (MIDI page fx-octave, default C2..B2), active while held;
+1/16 etc. follow MIDI clock (else GATE chop-ms = 1/16):
+
+    .. code-block:: text
+
+        C   delay freeze          F   bitcrush
+        C#  stutter 1/16          F#  vocoder freeze
+        D   stutter 1/32          G   vocoder only (dry off)
+        D#  reverse 1 beat        B   gate chop 1/16
+        E   drive boost +48dB     G# A A#  (free)
+
 """
 
 import os
@@ -239,9 +250,8 @@ class VxSoc(TiliquaSoc):
             m.d.comb += platform.request("usb_vbus_en").o.eq(0)
             wiring.connect(m, midi_decode_trs.o, self.vx_periph.i_midi)
 
-            # MIDI realtime messages (clock): not used yet (later: clock-synced
-            # stutter / delay); drain both RT streams.
-            m.d.comb += midi_decode_trs.o_rt.ready.eq(1)
+            # MIDI realtime messages (clock): synced stutter / chop lengths
+            wiring.connect(m, midi_decode_trs.o_rt, core.i_rt)
 
         else:
             # Simulation: same TRS MIDI path, serial line driven by the harness.
@@ -257,7 +267,7 @@ class VxSoc(TiliquaSoc):
                 forward_rt=True)
             wiring.connect(m, serialrx.o, midi_decode_trs.i)
             wiring.connect(m, midi_decode_trs.o, self.vx_periph.i_midi)
-            m.d.comb += midi_decode_trs.o_rt.ready.eq(1)
+            wiring.connect(m, midi_decode_trs.o_rt, core.i_rt)
             m.d.comb += [
                 self.sim_audio_stb.eq(core.o.valid & core.o.ready),
                 self.sim_audio.eq(core.o.payload.as_value()),

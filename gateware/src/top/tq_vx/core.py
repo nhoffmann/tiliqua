@@ -28,6 +28,7 @@ from amaranth.lib.wiring import In, Out
 from amaranth_soc import wishbone
 
 from tiliqua import midi
+from tiliqua.midi.types import Status
 from tiliqua.dsp import ASQ
 
 from top.tq_vx.capture import Capture
@@ -38,6 +39,7 @@ from top.tq_vx.dynamics import COMP_DEFAULTS, LIMIT_DEFAULTS, PARAMS as DYN_PARA
 from top.tq_vx.gate import NoiseGate
 from top.tq_vx.midi_in import VxMidi
 from top.tq_vx.mix import ONE, Mix
+from top.tq_vx.perf import PerfClock, apply_overrides, overridden_params, sync_lengths
 from top.tq_vx.vocoder import Vocoder
 
 DELAY_BASE = 0x800000           # PSRAM byte offsets (upper 8 MiB, as the stock sampler)
@@ -59,6 +61,7 @@ class VxCore(wiring.Component):
     i: In(stream.Signature(data.ArrayLayout(ASQ, 4)))
     o: Out(stream.Signature(data.ArrayLayout(ASQ, 4)))
     i_midi: In(stream.Signature(midi.MidiMessage))
+    i_rt: In(stream.Signature(Status.RT))                 # MIDI realtime (clock)
     param: In(stream.Signature(ParamWrite))
     bus: Out(wishbone.Signature(addr_width=22, data_width=32, granularity=8, features={"bte", "cti"}))
 
@@ -126,11 +129,22 @@ class VxCore(wiring.Component):
         table = self.param_table()
         unknown = set(self.overrides) - {n for n, _ in table}
         assert not unknown, f"unknown parameters: {unknown}"
+        regs = {}
         for k, (name, port) in enumerate(table):
             reg = Signal(port.shape(), init=self.overrides.get(name, port.init), name=f"p_{name}")
             with m.If(self.param.valid & (self.param.payload.index == k)):
                 m.d.sync += reg.eq(self.param.payload.value[:len(port)])
-            m.d.comb += port.eq(reg)
+            regs[name] = reg
+
+        # performance octave: held FX keys override menu values (perf.py);
+        # synced lengths from the MIDI clock (fallback: menu chop period = 1/16)
+        m.submodules.perf_clock = pclk = PerfClock()
+        wiring.connect(m, wiring.flipped(self.i_rt), pclk.rt)
+        m.d.comb += pclk.tick.eq(self.i.valid & self.i.ready)
+        lengths = sync_lengths(m, pclk.period, pclk.valid, regs["gate_chop_period"])
+        eff = apply_overrides(m, self.fx_keys, {p: regs[p] for p in overridden_params()}, lengths)
+        for name, port in table:
+            m.d.comb += port.eq(eff.get(name, regs[name]))
 
         # PSRAM: delay + capture on one port
         m.submodules.arbiter = arb = wishbone.Arbiter(addr_width=22, data_width=32, granularity=8,

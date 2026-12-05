@@ -159,11 +159,39 @@ class CarrierModelTests(unittest.TestCase):
         self.assertGreater(np.abs(c).max(), 1.9 * np.abs(b).max())
 
 
+class CarrierDrasticTests(unittest.TestCase):
+
+    def peak_freqs(self, y, k=4):
+        y = y.astype(float)[4800:]
+        spec = np.abs(np.fft.rfft(y * np.hanning(len(y))))
+        f = np.fft.rfftfreq(len(y), 1 / FS)
+        pk = [i for i in range(1, len(spec) - 1) if spec[i] > spec[i - 1] and spec[i] >= spec[i + 1]]
+        pk = sorted(pk, key=lambda i: -spec[i])[:k]
+        return sorted(f[i] for i in pk)
+
+    def test_fine_tune(self):
+        y = carrier_model(FS, [69, 0, 0, 0], [1, 0, 0, 0], fine=512)       # +0.5 semitone
+        self.assertAlmostEqual(self.peak_freqs(y, 1)[0], 440 * 2 ** (0.5 / 12), delta=2)
+
+    def test_spread_fans_out_voices(self):
+        """Four voices on A3 with spread 2 semitones: -3 / -1 / +1 / +3 semitones."""
+        y = carrier_model(FS, [57] * 4, [1] * 4, spread=2048)
+        got = self.peak_freqs(y, 4)
+        exp = sorted(220 * 2 ** (d / 12) for d in (-3, -1, 1, 3))
+        for g, e in zip(got, exp):
+            self.assertAlmostEqual(g, e, delta=3)
+
+    def test_pitch_clamps(self):
+        from top.tq_vx.carrier import PITCH_MAX, pitch_raw
+        self.assertEqual(pitch_raw(120, 20, spread=16383, v=3), PITCH_MAX)
+        self.assertEqual(pitch_raw(2, -10, v=0), 0)
+
+
 class CarrierBlockTests(unittest.TestCase):
 
     def test_block_matches_model(self):
-        params = dict(transpose=-3, level=20000, pulse_en=1, pw_point=20000, sub_gain=30000,
-                      noise_gain=8000)
+        params = dict(transpose=-3, fine=-300, spread=700, level=20000, pulse_en=1, pw_point=20000,
+                      sub_gain=30000, noise_gain=8000)
         n = 400
         got = run_block(n, NOTES, gate_schedule, **params)
         exp = carrier_model(n, NOTES, gate_schedule, **params)
@@ -177,10 +205,11 @@ class CarrierRenderTests(unittest.TestCase):
     def test_render_matches_model(self):
         n = 6000
         x = np.zeros((n, 4), dtype=np.int16)
-        params = {"gates[0]": 1, "gates[2]": 1, "notes[0]": 45, "notes[2]": 64, "sub_gain": 20000}
+        params = {"gates[0]": 1, "gates[2]": 1, "notes[0]": 45, "notes[2]": 64, "sub_gain": 20000,
+                  "spread": 5000, "fine": 100}
         y, rec = block_render.render("top.tq_vx.carrier:Carrier4", x, params=params)
         self.assertEqual(len(rec), n)
-        exp = carrier_model(n, [45, 60, 64, 60], [1, 0, 1, 0], sub_gain=20000)
+        exp = carrier_model(n, [45, 60, 64, 60], [1, 0, 1, 0], sub_gain=20000, spread=5000, fine=100)
         self.assertTrue(np.array_equal(y[:, 0], exp))
 
 

@@ -8,7 +8,9 @@ summed. No filters or envelopes: the vocoder imposes the voice's envelope.
 Per audio frame (one ``tick``), for each voice ``v`` in order:
 
 1. Oscillator sample ``s`` (``OscModel.voice``), pitch ``note[v] + transpose``
-   semitones (``PitchToInc``, in tune to < 0.1 cent). Oscillators run while
+   semitones plus ``fine`` and the voice's share of ``spread`` (``pitch_raw``:
+   voices fan out by -1.5 / -0.5 / +0.5 / +1.5 ``spread``: chorus thickness
+   to wide clusters) (``PitchToInc``, in tune to < 0.1 cent). Oscillators run while
    gated off, so phases stay continuous.
 2. Gate fade: ``amp`` moves ``RAMP_STEP`` per frame toward 1.0 (gate on) or
    0 (gate off): 128 frames = 2.7 ms, no clicks.
@@ -43,14 +45,20 @@ ONE = 1 << 15
 RAMP_STEP = 256         # 128 frames from 0 to 1.0 (2.7 ms)
 LO, HI = -(1 << 15), (1 << 15) - 1
 
-DEFAULTS = dict(transpose=0, level=1 << 13, saw_en=1, pulse_en=0, pw_point=1 << 15,
+DEFAULTS = dict(transpose=0, fine=0, spread=0, level=1 << 13, saw_en=1, pulse_en=0, pw_point=1 << 15,
                 sub_gain=0, noise_gain=0)
 OSC_CFG = ("saw_en", "pulse_en", "pw_point", "sub_gain", "noise_gain")
 
 
-def pitch_raw(note, transpose):
-    """Pitch in 1/1024 semitones, clamped to notes 0..127."""
-    return min(max((note + transpose) * 1024, 0), 127 * 1024)
+PITCH_MAX = 128 * 1024 - 1
+
+
+def pitch_raw(note, transpose, fine=0, spread=0, v=0):
+    """Pitch of voice ``v`` in 1/1024 semitones, clamped to 0 .. 127.999:
+    ``(note + transpose) * 1024 + fine + ((2 v - 3) * spread >> 1)`` - the
+    four voices fan out by -1.5 / -0.5 / +0.5 / +1.5 ``spread``."""
+    raw = (note + transpose) * 1024 + fine + (((2 * v - 3) * spread) >> 1)
+    return min(max(raw, 0), PITCH_MAX)
 
 
 class CarrierModel:
@@ -65,7 +73,8 @@ class CarrierModel:
         cfg = {k: p[k] for k in OSC_CFG}
         acc = 0
         for v in range(self.n):
-            s = self.osc.voice(v, PitchToInc.model(pitch_raw(notes[v], p["transpose"])), **cfg)
+            pr = pitch_raw(notes[v], p["transpose"], p["fine"], p["spread"], v)
+            s = self.osc.voice(v, PitchToInc.model(pr), **cfg)
             if gates[v]:
                 self.amp[v] = min(self.amp[v] + RAMP_STEP, ONE)
             else:
@@ -93,6 +102,8 @@ class Carrier(wiring.Component):
     o: Out(stream.Signature(ASQ))
 
     transpose: In(signed(8), init=DEFAULTS["transpose"])
+    fine: In(signed(11), init=DEFAULTS["fine"])          # 1/1024 semitone, +-1 semitone
+    spread: In(unsigned(14), init=DEFAULTS["spread"])    # 1/1024 semitone, up to 16 (outer voices +-24)
     level: In(unsigned(16), init=DEFAULTS["level"])
     saw_en: In(1, init=DEFAULTS["saw_en"])
     pulse_en: In(1, init=DEFAULTS["pulse_en"])
@@ -114,10 +125,11 @@ class Carrier(wiring.Component):
         for k in OSC_CFG:
             m.d.comb += getattr(osc, k).eq(getattr(self, k))
         for v in range(n):
-            raw = Signal(signed(20), name=f"pitch_raw{v}")
-            m.d.comb += raw.eq((self.notes[v] + self.transpose) * 1024)
+            raw = Signal(signed(22), name=f"pitch_raw{v}")
+            m.d.comb += raw.eq((self.notes[v] + self.transpose) * 1024 + self.fine
+                               + (((2 * v - 3) * self.spread) >> 1))
             m.d.comb += osc.voice_pitch[v].as_value().eq(
-                Mux(raw < 0, 0, Mux(raw > 127 * 1024, 127 * 1024, raw)))
+                Mux(raw < 0, 0, Mux(raw > PITCH_MAX, PITCH_MAX, raw)))
 
         amps = [Signal(unsigned(16), name=f"amp{v}") for v in range(n)]
         idx = Signal(range(n))
@@ -178,6 +190,8 @@ class Carrier4(wiring.Component):
     o: Out(stream.Signature(data.ArrayLayout(ASQ, 4)))
 
     transpose: In(signed(8), init=DEFAULTS["transpose"])
+    fine: In(signed(11), init=DEFAULTS["fine"])          # 1/1024 semitone, +-1 semitone
+    spread: In(unsigned(14), init=DEFAULTS["spread"])    # 1/1024 semitone, up to 16 (outer voices +-24)
     level: In(unsigned(16), init=DEFAULTS["level"])
     saw_en: In(1, init=DEFAULTS["saw_en"])
     pulse_en: In(1, init=DEFAULTS["pulse_en"])

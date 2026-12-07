@@ -282,6 +282,11 @@ int main(int argc, char** argv) {
     long n_codec = 0, n_taken = 0, adc_drops = 0, dac_underruns = 0, desync = 0, dac_full = 0;
     long first_drop = -1, first_underrun = -1;
     double max_wait_us = 0, min_slack_us = 1e9;
+    // core processing time: input frame taken -> its output frame (FIFO order)
+    std::deque<uint64_t> take_t;
+    double max_proc_us = 0;
+    long n_proc = 0, n_proc_late = 0, max_dac_level = 0;
+    std::vector<long> late_frames;  // first few outputs that left after the next input was taken
 
     const uint64_t t0_ps = contextp->time();
     uint64_t k_sync = 1, k_dvi = 1, k_audio = 1;
@@ -357,6 +362,17 @@ int main(int argc, char** argv) {
                         if (rec_on) dac_full++;     // can't happen: o.ready = not full
                     } else {
                         dac_q.push_back({prev_out_frame, next, rec_on});
+                        if (rec_on && !take_t.empty()) {
+                            const double us = (next - take_t.front()) / 1e6;
+                            take_t.pop_front();
+                            max_proc_us = std::max(max_proc_us, us);
+                            // the next input frame was already taken
+                            if (!take_t.empty()) {
+                                if (late_frames.size() < 8) late_frames.push_back(n_proc);
+                                n_proc_late++;
+                            }
+                            n_proc++;
+                        }
                     }
                 }
                 if (prev_adc) {
@@ -369,6 +385,7 @@ int main(int argc, char** argv) {
                             n_taken++;
                             max_wait_us = std::max(max_wait_us, (next - e.t_ps) / 1e6);
                             if (e.idx == 0) rec_on = true;
+                            if (rec_on) take_t.push_back(next);
                         }
                     }
                 }
@@ -387,6 +404,7 @@ int main(int argc, char** argv) {
             if (!top->clk_audio && top->codec_frm) {
                 const bool counting = next_in >= 0;
                 // DAC side: the codec takes one output frame
+                if (rec_started) max_dac_level = std::max(max_dac_level, (long)dac_q.size());
                 if (!dac_q.empty()) {
                     const OutEntry o = dac_q.front();
                     dac_q.pop_front();
@@ -429,8 +447,16 @@ int main(int argc, char** argv) {
     }
     if (scripted) {
         printf("sim_vx: codec frames %ld, input frames taken %ld, max input wait %.2f us, "
-               "min output margin %.2f us (frame %.2f us)\n",
+               "min margin to the codec DAC read %.2f us (incl. FIFO backlog; frame %.2f us)\n",
                n_codec, n_taken, max_wait_us, rec_started ? min_slack_us : 0.0, 1e6 / 48000.0);
+        printf("sim_vx: core time per frame (input taken -> output) max %.2f us; "
+               "%ld of %ld outputs left after the next input was taken; max DAC FIFO level %ld\n",
+               max_proc_us, n_proc_late, n_proc, max_dac_level);
+        if (n_proc_late) {
+            printf("sim_vx: late outputs (first):");
+            for (long f : late_frames) printf(" %ld", f);
+            printf("\n");
+        }
         if (adc_drops)
             printf("sim_vx: WARNING %ld input frames dropped (ADC FIFO full), first: input frame %ld\n",
                    adc_drops, first_drop);

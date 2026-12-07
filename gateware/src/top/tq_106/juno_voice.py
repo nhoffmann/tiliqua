@@ -454,7 +454,8 @@ class MultiJunoOsc(wiring.Component):
                 with mp.Multiply(m, a=mac_a, b=mac_b):
                     m.d.sync += acc.eq(
                         Mux(self.saw_en, saw >> 1, 0) +
-                        Mux(self.pulse_en, pulse >> 1, 0) +
+                        # pulse x (1/2 - 1/16 - 1/64): -1.5 dB, KR-106 (osc_model)
+                        Mux(self.pulse_en, (pulse >> 1) - (pulse >> 4) - (pulse >> 6), 0) +
                         mac_z)
                     m.next = 'MIX-NOISE'
 

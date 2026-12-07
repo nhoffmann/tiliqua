@@ -86,6 +86,18 @@ def cutoff_knob_to_c(knob_raw):
 KBD_REF_NOTE = 60
 
 
+RES_SHIFT_RAW = 754            # +0.23 octave (32768 = 10 octaves)
+RES_SHIFT_KNEE = 12288         # reso register at RES knob 0.25
+
+
+def res_cutoff_shift(reg):
+    """Resonance -> cutoff shift (raw), as firmware ``vcf::res_cutoff_shift``:
+    +0.23 octave ramped in up to RES knob 0.25. KR-106 noise responses put the
+    resonance peak 0.2-0.3 octave above ours for RES >= 30 (VCF 52 / 72 / 92);
+    the RES 0 roll-off already matched (docs/KR106_COMPARISON.md, 2026-12-04)."""
+    return RES_SHIFT_RAW * min(reg, RES_SHIFT_KNEE) // RES_SHIFT_KNEE
+
+
 def res_knob_to_reg(knob):
     """Resonance knob 0..1 -> `reso` register value 0..32768."""
     k = min(max(knob, 0.0), 1.0) * (len(RES_CURVE) - 1)

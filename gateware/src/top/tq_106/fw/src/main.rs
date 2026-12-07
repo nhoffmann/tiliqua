@@ -223,6 +223,8 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
         {
             let cutoff = vcf::cutoff_knob_to_c(app.cutoff_smoother.proc_u16(opts.vcf.cutoff.value));
             let kbd = i32::from(opts.vcf.kbd_track.value);
+            // resonance pulls the peak up (KR-106)
+            let cutoff = cutoff + vcf::res_cutoff_shift(reso_smooth);
             // bender -> VCF (Juno-106 bender VCF sensitivity)
             let bend = i32::from(app.synth.pitch_bend());
             let bend_off = ((bend * i32::from(opts.voice.bend_vcf.value)) >> 15) * BEND_VCF_RANGE >> 15;

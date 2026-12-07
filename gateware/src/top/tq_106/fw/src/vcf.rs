@@ -12,6 +12,17 @@ pub fn cutoff_knob_to_c(knob: u16) -> i32 {
 /// (`ladder_model.KBD_REF_NOTE`).
 pub const KBD_REF_NOTE: i32 = 60;
 
+/// Resonance -> cutoff shift (raw, 32768 = 10 octaves): +0.23 octave, ramped in
+/// up to `reso` register 12288 (RES knob 0.25). KR-106 noise responses put the
+/// resonance peak 0.2-0.3 octave above ours at VCF 52 / 72 / 92 for RES >= 30,
+/// while the RES 0 roll-off already matches (docs/KR106_COMPARISON.md,
+/// 2026-12-04). Same as `ladder_model.res_cutoff_shift`.
+pub fn res_cutoff_shift(res_reg: u16) -> i32 {
+    const SHIFT: i32 = 754;
+    const KNEE: i32 = 12288;
+    SHIFT * i32::from(res_reg).min(KNEE) / KNEE
+}
+
 /// Resonance knob -> `reso` register (0..32768, gateware k = 4.5 * reso).
 /// Piecewise linear at knob = 0, 1/8, ..., 1; calibrated against the KR-106
 /// (Juno-106 RES slider). Same table as `ladder_model.RES_CURVE` (sim_render).

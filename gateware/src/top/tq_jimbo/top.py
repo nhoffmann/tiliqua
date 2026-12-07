@@ -101,17 +101,16 @@ can also be used to control most of these through CCs as follows:
                                    default cutoff, env amt, filter decay,
                                    amp release, LFO rate, chorus)
 
-        PRESET  group          -  user (A1..H8) / 60 A / 60 B (Juno-60 factory,
-                                   banks 1..7) / 106 A / 106 B (Juno-106 factory)
-                                   factory groups need the factory bank (made
-                                   from Roland's tapes, factory/README.md)
+        PRESET  group          -  user (A1..H8) / lib A / lib B (LIB A11..B88:
+                                   presets designed off the device, read-only,
+                                   installed by tools/jimbo_presets.py)
         PRESET  bank           -  A..H / 1..8 (selecting group / bank / patch loads it)
         PRESET  patch          -  1..8 (MIDI: CC 0 = 0, program 0-63 = A1..H8;
-                                   CC 0 = 1, program 0-127 = 106 A11..B88;
-                                   CC 0 = 2, program 0-111 = 60 A11..B78)
+                                   CC 0 = 1, program 0-127 = LIB A11..B88)
         PRESET  status         -  active preset, `*` = edited since load
         PRESET  write          -  press twice: store the sound to a user slot
-                                   (pick the target in between)
+                                   (pick the target in between; also logged on
+                                   the serial port for jimbo_presets.py pull)
         PRESET  init           -  load the default sound
 
         VOICE   assign        14  poly / unison (all voices, last note, legato)

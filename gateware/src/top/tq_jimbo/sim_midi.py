@@ -41,8 +41,9 @@ def write_events(path, events):
             f.write(f"{ms:.3f} " + " ".join(str(b) for b in data) + "\n")
 
 
-def run(events_path, out_wav, duration_ms, binary=BINARY, log=None, quiet=True):
-    """Run one scene. Returns the harness / firmware log text."""
+def run(events_path, out_wav, duration_ms, binary=BINARY, log=None, quiet=True, cv_wav=None):
+    """Run one scene. Returns the harness / firmware log text. ``cv_wav``: also
+    record out0 / out1 (CV outputs, 4000 per volt)."""
     workdir = os.path.dirname(os.path.abspath(out_wav)) or "."
     os.makedirs(workdir, exist_ok=True)
     link = os.path.join(workdir, "build")       # harness loads build/bootinfo.bin
@@ -53,6 +54,8 @@ def run(events_path, out_wav, duration_ms, binary=BINARY, log=None, quiet=True):
                JUNO_AUDIO_OUT=os.path.abspath(out_wav),
                JUNO_DURATION_MS=str(duration_ms),
                JUNO_NO_VIDEO="1")
+    if cv_wav:
+        env["JUNO_CV_OUT"] = os.path.abspath(cv_wav)
     t0 = time.time()
     res = subprocess.run([binary], cwd=workdir, env=env, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -77,9 +80,10 @@ def main():
     ap.add_argument("--out", default="build/juno_twin/out.wav")
     ap.add_argument("--reuse", action="store_true", help="reuse the built simulator")
     ap.add_argument("--log", action="store_true", help="print the firmware log")
+    ap.add_argument("--cv-out", help="also record out0 / out1 (CV outputs) to this WAV")
     args = ap.parse_args()
     binary = BINARY if (args.reuse and os.path.exists(BINARY)) else build()
-    run(args.midi, args.out, args.duration, binary=binary, quiet=not args.log)
+    run(args.midi, args.out, args.duration, binary=binary, quiet=not args.log, cv_wav=args.cv_out)
 
 
 if __name__ == "__main__":

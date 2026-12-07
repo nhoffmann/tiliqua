@@ -11,6 +11,8 @@
 //   JUNO_MIDI        text file, one event per line: `<ms> <byte> [<byte> ...]`
 //                    (decimal or 0x hex). Times are relative to the start mark.
 //   JUNO_AUDIO_OUT   WAV path for out2 / out3, recorded from the start mark.
+//   JUNO_CV_OUT      optional WAV path for out0 / out1 (CV outputs: filter CV, LFO;
+//                    raw codec samples, 4000 per volt), recorded the same way.
 //   JUNO_DURATION_MS length of the recording / MIDI script after the start mark.
 //   JUNO_START_DELAY_MS  start mark = firmware boot message + this delay (default 300).
 //   JUNO_NO_VIDEO    if set: don't write BMP frames (faster, less disk).
@@ -83,6 +85,7 @@ int main(int argc, char** argv) {
 
     const char* midi_path  = getenv("JUNO_MIDI");
     const char* audio_path = getenv("JUNO_AUDIO_OUT");
+    const char* cv_path    = getenv("JUNO_CV_OUT");
     const char* dur_env    = getenv("JUNO_DURATION_MS");
     const char* delay_env  = getenv("JUNO_START_DELAY_MS");
     const bool  no_video   = getenv("JUNO_NO_VIDEO") != nullptr;
@@ -168,7 +171,7 @@ int main(int argc, char** argv) {
     uint16_t tx_frame = 0;      // start + 8 data + stop, LSB first
     int tx_bit = 0;
     uint32_t tx_cycles = 0;
-    std::vector<int16_t> rec_l, rec_r;
+    std::vector<int16_t> rec_l, rec_r, rec_cv0, rec_cv1;
 
     const uint64_t t0_ps = contextp->time();
     uint64_t k_sync = 1, k_dvi = 1, k_audio = 1;
@@ -239,6 +242,10 @@ int main(int argc, char** argv) {
                     uint64_t a = top->audio_o;
                     rec_l.push_back((int16_t)((a >> 32) & 0xFFFF));
                     rec_r.push_back((int16_t)((a >> 48) & 0xFFFF));
+                    if (cv_path) {
+                        rec_cv0.push_back((int16_t)(a & 0xFFFF));
+                        rec_cv1.push_back((int16_t)((a >> 16) & 0xFFFF));
+                    }
                 }
             }
         }
@@ -260,5 +267,6 @@ int main(int argc, char** argv) {
                midi.size() - ev_idx);
     }
     if (audio_path) write_wav(audio_path, rec_l, rec_r, 48000);
+    if (cv_path) write_wav(cv_path, rec_cv0, rec_cv1, 48000);
     return 0;
 }

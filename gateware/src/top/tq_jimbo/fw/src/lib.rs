@@ -12,8 +12,8 @@ tiliqua_lib::impl_tick!(Clint);
 
 pub mod options;
 pub mod preset;
-pub mod factory;
-pub mod bank;
+pub mod fields;
+pub mod libbank;
 pub mod synth;
 pub mod dco;
 pub mod lfo;

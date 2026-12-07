@@ -335,52 +335,15 @@ fn apply_cc_action(opts: &mut Opts, action: &opts::cc_map::CcAction) {
     }
 }
 
+/// CC map from the field table (`fields::FIELD_CC`, docs/MIDI_CV.md): every
+/// patch option has its CC; `tools/jimbo_presets.py send` uses the same table.
 fn build_cc_mapper(opts: &Opts) -> MidiCcMapper {
     let mut m = MidiCcMapper::new();
-    // VOICE page (CC 5 = MIDI portamento time)
-    m.add(5,  global_index(opts, &opts.voice.porta),     CcMapMode::Absolute);
-    m.add(14, global_index(opts, &opts.voice.assign),    CcMapMode::Absolute);
-    m.add(94, global_index(opts, &opts.voice.detune),    CcMapMode::Absolute);
-    m.add(9,  global_index(opts, &opts.voice.variance),  CcMapMode::Absolute);
-    m.add(42, global_index(opts, &opts.voice.bend),      CcMapMode::Absolute);
-    m.add(43, global_index(opts, &opts.voice.bend_vcf),  CcMapMode::Absolute);
-    m.add(44, global_index(opts, &opts.voice.wheel),     CcMapMode::Absolute);
-    m.add(45, global_index(opts, &opts.voice.wheel_vcf), CcMapMode::Absolute);
-    // LFO page (CC 24-25)
-    m.add(24, global_index(opts, &opts.lfo.rate),        CcMapMode::Absolute);
-    m.add(25, global_index(opts, &opts.lfo.delay),       CcMapMode::Absolute);
-    m.add(46, global_index(opts, &opts.lfo.mode),        CcMapMode::Absolute);
-    // DCO page (CC 16-22)
-    m.add(15, global_index(opts, &opts.dco.range),       CcMapMode::Absolute);
-    m.add(16, global_index(opts, &opts.dco.pwm_mode),    CcMapMode::Absolute);
-    m.add(22, global_index(opts, &opts.dco.lfo),         CcMapMode::Absolute);
-    m.add(17, global_index(opts, &opts.dco.saw),         CcMapMode::Absolute);
-    m.add(18, global_index(opts, &opts.dco.pulse),       CcMapMode::Absolute);
-    m.add(19, global_index(opts, &opts.dco.pw),          CcMapMode::Absolute);
-    m.add(20, global_index(opts, &opts.dco.sub),         CcMapMode::Absolute);
-    m.add(21, global_index(opts, &opts.dco.noise),       CcMapMode::Absolute);
-    // VCF page (CC 23, 26-29)
-    m.add(26, global_index(opts, &opts.vcf.cutoff),      CcMapMode::Absolute);
-    m.add(27, global_index(opts, &opts.vcf.env_amt),     CcMapMode::Absolute);
-    m.add(28, global_index(opts, &opts.vcf.env_pol),     CcMapMode::Absolute);
-    m.add(29, global_index(opts, &opts.vcf.kbd_track),   CcMapMode::Absolute);
-    m.add(34, global_index(opts, &opts.vcf.lfo),         CcMapMode::Absolute);
-    m.add(47, global_index(opts, &opts.vcf.trig),        CcMapMode::Absolute);
-    // FENV page (TQ-Jimbo filter envelope)
-    m.add(48, global_index(opts, &opts.fenv.attack),      CcMapMode::Absolute);
-    m.add(49, global_index(opts, &opts.fenv.decay),       CcMapMode::Absolute);
-    m.add(50, global_index(opts, &opts.fenv.sustain),     CcMapMode::Absolute);
-    m.add(51, global_index(opts, &opts.fenv.release),     CcMapMode::Absolute);
-    // ADSR page (CC 30-33)
-    m.add(30, global_index(opts, &opts.adsr.attack),  CcMapMode::Absolute);
-    m.add(31, global_index(opts, &opts.adsr.decay),   CcMapMode::Absolute);
-    m.add(32, global_index(opts, &opts.adsr.sustain), CcMapMode::Absolute);
-    m.add(33, global_index(opts, &opts.adsr.release), CcMapMode::Absolute);
-    m.add(35, global_index(opts, &opts.adsr.vca_mode), CcMapMode::Absolute);
-    // Effect page (CC 40-41)
-    m.add(40, global_index(opts, &opts.effect.drive),    CcMapMode::Absolute);
-    m.add(7,  global_index(opts, &opts.effect.level),    CcMapMode::Absolute);
-    m.add(41, global_index(opts, &opts.effect.chorus),   CcMapMode::Absolute);
+    preset::visit_fields(opts, |i, _, opt, _| {
+        if let Some(cc) = tiliqua_fw::fields::FIELD_CC[i] {
+            m.add(cc, global_index(opts, opt), CcMapMode::Absolute);
+        }
+    });
     m
 }
 
@@ -548,17 +511,17 @@ fn main() -> ! {
 
     info!("Hello from TQ-Jimbo!");
 
-    // Factory bank (Roland factory patches, loaded by the user into flash,
-    // bank.rs); read in place through the memory-mapped flash.
+    // LIB bank (presets designed off the device, `tools/jimbo_presets.py install`,
+    // libbank.rs); read in place through the memory-mapped flash.
     {
-        use tiliqua_fw::bank;
+        use tiliqua_fw::libbank;
         // SAFETY: the whole SPI flash is memory-mapped read-only at SPIFLASH_BASE.
         let bytes: &'static [u8] = unsafe { core::slice::from_raw_parts(
-            (SPIFLASH_BASE + bank::FLASH_OFFSET) as *const u8, bank::MAX_SIZE) };
-        match bank::install(bytes) {
-            Ok(b) => info!("bank: {} Juno-106 + {} Juno-60 factory patches", b.n106(), b.n60()),
-            Err(bank::Error::Missing) => info!("bank: none (factory groups empty, see factory/README.md)"),
-            Err(e) => error!("bank: rejected ({:?}), factory groups empty", e),
+            (SPIFLASH_BASE + libbank::FLASH_OFFSET) as *const u8, libbank::MAX_SIZE) };
+        match libbank::install(bytes) {
+            Ok(b) => info!("lib: {} patches ({} fields)", b.count(), b.fields()),
+            Err(libbank::Error::Missing) => info!("lib: none (tools/jimbo_presets.py install)"),
+            Err(e) => error!("lib: rejected ({:?}), LIB groups empty", e),
         }
     }
 
@@ -769,8 +732,7 @@ fn main() -> ! {
             //
 
             let mut sel = preset::selected_slot(&opts);
-            // Juno-60 groups have 7 banks: bank 8 snaps back to 7; a factory group
-            // without a loaded bank snaps back to USER
+            // past the end of the LIB bank: its last patch; no LIB bank: back to USER
             if !preset::is_valid(sel) {
                 sel = preset::valid_location(sel);
                 critical_section::with(|cs| {
@@ -798,10 +760,10 @@ fn main() -> ! {
             };
             match preset_ctl.step(now, sel, on_preset_page, preset_write, preset_init, program_change) {
                 Action::Load(slot) => {
-                    if let Some(p) = preset::factory(slot) {
+                    if let Some(p) = preset::lib(slot) {
                         critical_section::with(|cs| {
                             let live = &mut app.borrow_ref_mut(cs).ui.opts;
-                            tiliqua_fw::factory::apply_j106(live, &p.data);
+                            tiliqua_fw::libbank::apply(live, &p);
                             preset::copy_patch(opts, live);
                         });
                         preset_ctl.loaded(Some(slot), preset::patch_hash(&opts), false);
@@ -823,6 +785,10 @@ fn main() -> ! {
                     if ok {
                         preset_ctl.loaded(Some(slot), preset::patch_hash(&opts), false);
                         info!("preset: wrote {}", preset::slot_name(slot));
+                        // the sound as raw fields, for `tools/jimbo_presets.py pull`
+                        let mut line = heapless::String::<200>::new();
+                        tiliqua_fw::libbank::pull_line(&opts, &mut line);
+                        info!("{}", line.as_str());
                     } else {
                         error!("preset: write {} failed", preset::slot_name(slot));
                     }

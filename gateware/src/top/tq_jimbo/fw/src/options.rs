@@ -235,22 +235,20 @@ impl MidiChannel {
     }
 }
 
-// Preset group (preset.rs locations): USER (flash, A1..H8) or a read-only
-// factory group (factory.rs): Juno-60 bank A / B (A11..A78 / B11..B78),
-// Juno-106 group A / B (A11..A88 / B11..B88).
+// Preset group (preset.rs locations): USER (flash, A1..H8) or a read-only LIB
+// group (libbank.rs, presets designed off the device): LIB A / LIB B, A11..A88 /
+// B11..B88.
 #[repr(u8)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
 pub enum Group {
     #[default]
     #[strum(serialize = "user")] User = 0,
-    #[strum(serialize = "60-a")] J60A = 1,
-    #[strum(serialize = "60-b")] J60B = 2,
-    #[strum(serialize = "106-a")] J106A = 3,
-    #[strum(serialize = "106-b")] J106B = 4,
+    #[strum(serialize = "lib-a")] LibA = 1,
+    #[strum(serialize = "lib-b")] LibB = 2,
 }
 
 // Preset location, Juno-style: bank x patch 1-8 (preset.rs). USER banks are
-// lettered A-H, factory banks numbered 1-8 (the panel shows the digits).
+// lettered A-H, LIB banks numbered 1-8 (the panel shows the digits).
 #[repr(u8)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
 pub enum Bank {
@@ -307,12 +305,12 @@ pub struct HelpOpts {
 }
 
 // Presets (Phase 6, preset.rs): group USER (64 slots A1..H8 in flash) or a
-// read-only factory group (Juno-106 A11..B88). Turning group / bank / patch
+// read-only LIB group (LIB A11..B88, libbank.rs). Turning group / bank / patch
 // loads the location immediately (Juno-106 style; MIDI bank select CC 0 +
 // program change does the same, docs/MIDI_CV.md).
 // `write` stores the current sound: first press arms it (`status` shows the
 // target, bank / patch now pick the target without loading), second press
-// writes; USER slots only (arming on a factory patch moves the target to the
+// writes; USER slots only (arming on a LIB patch moves the target to the
 // USER slot with the same bank / patch). `init` loads the default sound. `status`: active location, `*` when
 // edited since load / write.
 #[derive(OptionPage, Clone)]

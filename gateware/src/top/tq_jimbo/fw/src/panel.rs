@@ -124,30 +124,24 @@ where D: DrawTarget<Color = HI8> {
 /// Patch display centred on `cx`, from the preset status:
 /// - USER slot (`A3`): the slot in the digits, the rest of the status (`*`,
 ///   `empty`, `write A3?`) as text to the right;
-/// - factory patch (`106 A11`, `60 A11`): bank and patch number in the digits
-///   (like the Juno display), model, group and patch `name` to the right;
+/// - LIB patch (`LIB A11`): bank and patch number in the digits (like the Juno
+///   display), `LIB` + group and the patch `name` to the right;
 /// - no location (`init`): `--`.
 pub fn draw_patch<D>(d: &mut D, status: &str, name: &str, cx: i32, y: i32, hue: u8)
     -> Result<(), D::Error>
 where D: DrawTarget<Color = HI8> {
     let b = status.as_bytes();
     let digit = |c: u8| (b'1'..=b'8').contains(&c);
-    // "106 A11" / "60 A11": model, group letter, bank digit, patch digit
-    let factory = [&b"106 "[..], &b"60 "[..]].iter().find_map(|m| {
-        (0..b.len().saturating_sub(m.len() + 2)).find(|&i| {
-            b[i..].starts_with(m) && (b[i + m.len()] == b'A' || b[i + m.len()] == b'B')
-                && digit(b[i + m.len() + 1]) && digit(b[i + m.len() + 2])
-        }).map(|i| (i + m.len(), m.len() == 4))
-    });
-    if let Some((g, j106)) = factory {
+    // "LIB A11": group letter, bank digit, patch digit
+    const LIB: &[u8] = b"LIB ";
+    let lib = (0..b.len().saturating_sub(LIB.len() + 2)).find(|&i| {
+        b[i..].starts_with(LIB) && (b[i + LIB.len()] == b'A' || b[i + LIB.len()] == b'B')
+            && digit(b[i + LIB.len() + 1]) && digit(b[i + LIB.len() + 2])
+    }).map(|i| i + LIB.len());
+    if let Some(g) = lib {
         draw_digit(d, b[g + 1], cx - 34, y, hue)?;
         draw_digit(d, b[g + 2], cx + 4, y, hue)?;
-        let group = match (j106, b[g] == b'A') {
-            (true, true) => "106  A",
-            (true, false) => "106  B",
-            (false, true) => "60  A",
-            (false, false) => "60  B",
-        };
+        let group = if b[g] == b'A' { "LIB  A" } else { "LIB  B" };
         text(d, group, cx + 40, y + 18, &FONT_10X20, hue, I_BRIGHT, Alignment::Left)?;
         let mut line: heapless::String<40> = heapless::String::new();
         let _ = line.push_str(name);
@@ -341,10 +335,10 @@ where D: DrawTarget<Color = HI8> {
     let page = opts.tracker.page.value;
     let view = opts.view().options();
     if let Some(opt) = opts.selected().and_then(|i| view.get(i)) {
-        // factory banks are numbered (the option value is the USER letter)
+        // LIB banks are numbered (the option value is the USER letter)
         let bank = page == Page::Preset && opts.selected() == Some(1);
         let mut v = units::value_text(page, *opt);
-        if bank && factory_group(opts) {
+        if bank && lib_group(opts) {
             v.clear();
             let _ = v.push((b'1' + opts.preset.bank.value as u8) as char);
         }
@@ -403,7 +397,7 @@ where D: DrawTarget<Color = HI8> {
 enum W {
     /// Square keys with the label inside, the current one lit (bank / patch buttons).
     Keys(&'static [&'static str]),
-    /// Preset bank keys: A-H in the USER group, 1-8 in a factory group.
+    /// Preset bank keys: A-H in the USER group, 1-8 in a LIB group.
     BankKeys,
     /// LED + label per position, the current one lit (Juno-style switch).
     Leds(&'static [&'static str]),
@@ -432,15 +426,15 @@ const CV_OUT: W = W::Leds(&["off", "lfo", "env", "gate", "pitch", "fcv", "fenv"]
 const NUM_KEYS: &[&str] = &["1", "2", "3", "4", "5", "6", "7", "8"];
 const LETTER_KEYS: &[&str] = &["A", "B", "C", "D", "E", "F", "G", "H"];
 const PRESET_ROWS: &[Row] = &[
-    ("GROUP", &[(0, W::Leds(&["user", "60 A", "60 B", "106 A", "106 B"]))]),
+    ("GROUP", &[(0, W::Leds(&["user", "lib A", "lib B"]))]),
     ("BANK", &[(1, W::BankKeys)]),
     ("PATCH", &[(2, W::Keys(NUM_KEYS))]),
     ("STATUS", &[(3, W::Window(160))]),
     ("", &[(4, W::Button("WRITE")), (5, W::Button("INIT"))]),
 ];
 
-/// Preset bank shown as a number (factory groups) instead of the USER letter.
-fn factory_group(opts: &Opts) -> bool {
+/// Preset bank shown as a number (LIB groups) instead of the USER letter.
+fn lib_group(opts: &Opts) -> bool {
     opts.preset.group.value != crate::options::Group::User
 }
 const CV_IN_ROWS: &[Row] = &[
@@ -603,7 +597,7 @@ where D: DrawTarget<Color = HI8> {
         for &(i, w) in items.iter() {
             let Some(opt) = view.get(i) else { continue };
             let w = match w {
-                W::BankKeys if factory_group(opts) => W::Keys(NUM_KEYS),
+                W::BankKeys if lib_group(opts) => W::Keys(NUM_KEYS),
                 W::BankKeys => W::Keys(LETTER_KEYS),
                 w => w,
             };

@@ -9,8 +9,8 @@
 //! - **Store** (`PresetStore`): own `sequential_storage` map in the option storage
 //!   window behind the upstream system part (`split_window`), so wiping the system
 //!   settings keeps the presets. Keys: slot 0..63, `KEY_EDIT` = edit buffer.
-//! - **Factory groups** (`factory.rs`): Juno-106 A11..B88, read-only, built into
-//!   the firmware, and Juno-60 A11..B78; see the location layout below.
+//! - **LIB groups** (`libbank.rs`): presets designed off the device, installed into
+//!   flash by `tools/jimbo_presets.py`, read-only; see the location layout below.
 //! - **Edit buffer**: current patch + active location, saved automatically
 //!   `AUTOSAVE_MS` after the last edit and restored at boot.
 //! - **Control** (`PresetCtl`): load on group / bank / patch change, two-press
@@ -22,6 +22,7 @@ use heapless::String;
 use opts::{OptionPage, OptionString, OptionTrait};
 use strum::IntoEnumIterator;
 
+use crate::fields::PatchField;
 use crate::options::{AdsrOpts, Bank, DcoOpts, EffectOpts, FenvOpts, Group, LfoOpts, Opts, PatchNum, VcfOpts, VoiceOpts};
 
 pub const FORMAT: u8 = 1;
@@ -65,6 +66,31 @@ macro_rules! patch_layout {
         $m!(adsr: AdsrOpts [vca_mode, attack, decay, sustain, release]);
         $m!(effect: EffectOpts [chorus, level, drive]);
     };
+}
+
+/// Number of patch fields (`fields.rs`).
+pub const N_FIELDS: usize = 37;
+
+/// Every patch option in field order (`fields.rs`): `f(index, page, option, field)`.
+pub fn visit_fields(o: &Opts, mut f: impl FnMut(usize, &'static str, &dyn OptionTrait, &dyn PatchField)) {
+    let mut i = 0;
+    macro_rules! page {
+        ($p:ident: $t:ident [$($fl:ident),*]) => {
+            $( f(i, stringify!($p), &o.$p.$fl, &o.$p.$fl); i += 1; )*
+        };
+    }
+    patch_layout!(page);
+    let _ = i;
+}
+
+/// Mutable version of [`visit_fields`]: `f(index, field)`.
+pub fn visit_fields_mut(o: &mut Opts, mut f: impl FnMut(usize, &mut dyn PatchField)) {
+    let mut i = 0;
+    macro_rules! page {
+        ($p:ident: $t:ident [$($fl:ident),*]) => { $( f(i, &mut o.$p.$fl); i += 1; )* };
+    }
+    patch_layout!(page);
+    let _ = i;
 }
 
 /// The options of the patch pages (for checks; the record uses `patch_layout`).
@@ -192,41 +218,29 @@ pub fn patch_hash(o: &Opts) -> u32 {
 //
 // A location is `group * 64 + bank * 8 + patch` (`Loc`):
 //   0..63    USER A1..H8 (flash, store key = location)
-//   64..127  Juno-60 bank A, A11..A78 (factory, read-only; banks 1-7, bank 8 is invalid)
-//   128..191 Juno-60 bank B, B11..B78
-//   192..255 Juno-106 group A, A11..A88
-//   256..319 Juno-106 group B, B11..B88
-// `NO_SLOT` (0xFFFF) is never a valid location.
+//   64..127  LIB A, A11..A88 (LIB bank patches 0..63, read-only, libbank.rs)
+//   128..191 LIB B, B11..B88 (LIB bank patches 64..127)
+// LIB locations past the bank's patch count are invalid. `NO_SLOT` (0xFFFF) is
+// never a valid location.
 
 pub type Loc = u16;
 
 pub const GROUP_SIZE: Loc = 64;
 pub const USER_SLOTS: Loc = GROUP_SIZE;
-pub const N_LOCATIONS: Loc = 5 * GROUP_SIZE;
-const J60_START: Loc = GROUP_SIZE;
-const J106_START: Loc = 3 * GROUP_SIZE;
-/// Juno-60 banks per group (56 patches).
-const J60_BANKS: Loc = 7;
+pub const N_LOCATIONS: Loc = 3 * GROUP_SIZE;
+const LIB_START: Loc = GROUP_SIZE;
 
-/// The factory patch at `loc` (`None` for USER / invalid locations, and for
-/// every factory location while no factory bank is loaded, `bank.rs`).
-pub fn factory(loc: Loc) -> Option<crate::factory::Patch> {
-    let bank = crate::bank::get()?;
-    match loc {
-        J106_START..N_LOCATIONS => bank.j106((loc - J106_START) as usize),
-        J60_START..J106_START => {
-            let (g, i) = ((loc - J60_START) / GROUP_SIZE, (loc - J60_START) % GROUP_SIZE);
-            if i / 8 >= J60_BANKS {
-                return None;
-            }
-            bank.j60((g * J60_BANKS * 8 + i) as usize)
-        }
-        _ => None,
+/// The LIB patch at `loc` (`None` for USER / invalid locations, and for every
+/// LIB location while no LIB bank is installed, `libbank.rs`).
+pub fn lib(loc: Loc) -> Option<crate::libbank::Patch> {
+    if !(LIB_START..N_LOCATIONS).contains(&loc) {
+        return None;
     }
+    crate::libbank::get()?.patch((loc - LIB_START) as usize)
 }
 
 pub fn is_valid(loc: Loc) -> bool {
-    is_user(loc) || factory(loc).is_some()
+    is_user(loc) || lib(loc).is_some()
 }
 
 /// USER locations are the writable ones (flash).
@@ -234,27 +248,25 @@ pub fn is_user(loc: Loc) -> bool {
     loc < USER_SLOTS
 }
 
-/// The nearest valid location: Juno-60 bank 8 (not present) -> bank 7; a factory
-/// group without a loaded bank -> the USER slot with the same bank / patch.
+/// The nearest valid location: past the end of the LIB bank -> its last patch;
+/// no LIB bank -> the USER slot with the same bank / patch.
 pub fn valid_location(loc: Loc) -> Loc {
     if is_valid(loc) || loc >= N_LOCATIONS {
-        loc
-    } else if loc % GROUP_SIZE >= 8 && is_valid(loc - 8) {
-        loc - 8
-    } else {
-        user_location(loc)
+        return loc;
+    }
+    match crate::libbank::get() {
+        Some(b) if b.count() > 0 => LIB_START + (b.count() as Loc - 1),
+        _ => user_location(loc),
     }
 }
 
 /// MIDI bank select (CC 0) + program change -> location:
-/// 0 = USER, program 0-63 -> A1..H8; 1 = Juno-106, 0-127 -> A11..B88;
-/// 2 = Juno-60, 0-111 -> A11..B78 (bank A then bank B, 56 each).
+/// 0 = USER, program 0-63 -> A1..H8; 1 = LIB, 0-127 -> LIB A11..B88.
 pub fn program_location(bank: u8, program: u8) -> Option<Loc> {
     let p = Loc::from(program);
     let loc = match bank {
         0 if p < USER_SLOTS => p,
-        1 => J106_START + p,
-        2 if p < 2 * J60_BANKS * 8 => J60_START + p / (J60_BANKS * 8) * GROUP_SIZE + p % (J60_BANKS * 8),
+        1 => LIB_START + p,
         _ => return None,
     };
     is_valid(loc).then_some(loc)
@@ -262,7 +274,7 @@ pub fn program_location(bank: u8, program: u8) -> Option<Loc> {
 
 /// Patch name of `loc` ("" for USER locations).
 pub fn patch_name(loc: Loc) -> &'static str {
-    factory(loc).map(|p| p.name).unwrap_or("")
+    lib(loc).map(|p| p.name).unwrap_or("")
 }
 
 pub fn selected_slot(o: &Opts) -> Loc {
@@ -290,18 +302,15 @@ pub fn user_location(loc: Loc) -> Loc {
     loc % GROUP_SIZE
 }
 
-/// Display name: USER `A1`..`H8`, Juno-106 `106 A11`..`106 B88`, Juno-60
-/// `60 A11`..`60 B78`.
+/// Display name: USER `A1`..`H8`, LIB `LIB A11`..`LIB B88`.
 pub fn slot_name(loc: Loc) -> String<8> {
     let mut s = String::new();
     let (bank, patch) = (loc % GROUP_SIZE / 8, loc % 8 + 1);
-    let group = loc / GROUP_SIZE;
     if is_user(loc) {
         write!(&mut s, "{}{}", (b'A' + bank as u8) as char, patch).ok();
     } else {
-        let model = if loc < J106_START { 60 } else { 106 };
-        let g = if group % 2 == 1 { 'A' } else { 'B' };
-        write!(&mut s, "{} {}{}{}", model, g, bank + 1, patch).ok();
+        let g = if loc / GROUP_SIZE == 1 { 'A' } else { 'B' };
+        write!(&mut s, "LIB {}{}{}", g, bank + 1, patch).ok();
     }
     s
 }
@@ -347,7 +356,7 @@ pub enum Action {
     /// Load the default sound, no active location.
     Init,
     /// Select this location without loading it: a cancelled write shows the
-    /// active location again; arming a write on a factory patch moves the
+    /// active location again; arming a write on a LIB patch moves the
     /// target to the USER slot with the same bank / patch.
     Show(Loc),
 }
@@ -395,7 +404,7 @@ impl PresetCtl {
         if write {
             if self.armed_at.is_some() {
                 if !is_user(sel) {
-                    self.armed_at = Some(now);  // factory patches are read-only
+                    self.armed_at = Some(now);  // LIB patches are read-only
                     return Action::None;
                 }
                 self.armed_at = None;
@@ -416,7 +425,7 @@ impl PresetCtl {
             }
             self.armed_at = None;
             // cancelled: show the active location again (the target may have
-            // moved, also by arming on a factory patch)
+            // moved, also by arming on a LIB patch)
             if let Some(a) = self.active {
                 if sel != a {
                     self.last_sel = a;

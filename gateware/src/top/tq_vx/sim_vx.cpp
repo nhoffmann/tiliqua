@@ -84,6 +84,9 @@ static std::vector<MidiEvent> load_midi(const char* path) {
         while (ss >> tok) e.bytes.push_back((uint8_t)strtoul(tok.c_str(), nullptr, 0));
         ev.push_back(e);
     }
+    // sent in time order (stable: same-time events keep their file order)
+    std::stable_sort(ev.begin(), ev.end(),
+                     [](const MidiEvent& a, const MidiEvent& b) { return a.t_ns < b.t_ns; });
     return ev;
 }
 

@@ -23,11 +23,15 @@ TQ-VX: live vocal chain.
 mic -> gate -> comp -> drive -> dry + vocoder -> delay -> out
 level -> limiter -> out3. MIDI (TRS): notes play the 4-voice carrier; the
 FX octave (MIDI page) is reserved for performance keys. CC 7 = out level.
+Presets: 16 USER slots A1..B8 + 8 factory sounds F1..F8, holding GATE ..
+DELAY (OUT, MIDI, MISC are global). Program change loads them: bank select
+(CC 0) 0 = USER (program 0-15), 1 = factory (program 0-7).
 
     .. code-block:: text
 
         Page     Parameters
         ────     ──────────
+        PRESET   bank (A B F) patch (1-8), status, write (press twice), init
         GATE     threshold hold attack release range, chop (ms duty edge)
         COMP     threshold ratio attack release makeup
         DRIVE    mode gain bias mix trim auto-trim bits decimate
@@ -287,10 +291,14 @@ class VxSoc(TiliquaSoc):
         return m
 
 
+# Option storage: 8 KiB upstream system options + 56 KiB presets (fw preset.rs).
+OPTION_STORAGE_SIZE = 0x10000
+
+
 def archiver_callback(archiver):
-    # Upstream default option storage (system options). Presets (phase 4) may
-    # need a bigger window, as in TQ-106.
-    archiver.with_option_storage()
+    # inside the slot's 128 KiB option area; system part at the upstream
+    # position (as TQ-106)
+    archiver.with_option_storage(size=OPTION_STORAGE_SIZE)
 
 
 def with_fw_features(features):

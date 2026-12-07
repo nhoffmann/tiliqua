@@ -19,6 +19,7 @@ use pac::constants::*;
 use tiliqua_hal::persist::Persist;
 use tiliqua_fw::*;
 use tiliqua_fw::options::*;
+use tiliqua_fw::preset::{self, Action, PresetCtl, PresetStore};
 use opts::{Options, OptionTrait};
 use opts::cc_map::{MidiCcMapper, CcMapMode};
 
@@ -111,9 +112,21 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
                 ((midi_word >> 16) & 0xFF) as u8,
             ];
             if let Ok(MidiMessage::ControlChange(_, cc, val)) = MidiMessage::try_parse_slice(&bytes) {
+                if u8::from(cc) == 0 {
+                    app.bank_select = val.into();
+                }
                 if let Some(action) = app.cc_mapper.process(cc.into(), val.into()) {
                     last_cc_index = Some(action.global_index);
                     apply_cc_action(&mut app.ui.opts, &action);
+                }
+            }
+
+            // Program change (loaded by the main loop), bank from CC 0
+            // (preset::program_location: 0 USER A1..B8, 1 factory F1..F8)
+            if let Ok(MidiMessage::ProgramChange(_, prog)) = MidiMessage::try_parse_slice(&bytes) {
+                if let Some(loc) = preset::program_location(app.bank_select, prog.into()) {
+                    preset::set_location(&mut app.ui.opts, loc);
+                    app.program_change = true;
                 }
             }
 
@@ -175,6 +188,10 @@ struct App {
     uptime_ms: u32,
     // raw MIDI words for the `serial-debug` dump, printed by the main loop
     midi_log: heapless::Deque<u32, 16>,
+    // MIDI program change received (bank / patch already set in the options)
+    program_change: bool,
+    // MIDI bank select (CC 0) for the next program change: 0 USER, 1 factory
+    bank_select: u8,
 }
 
 impl App {
@@ -187,6 +204,8 @@ impl App {
             cc_mapper,
             uptime_ms: 0,
             midi_log: heapless::Deque::new(),
+            program_change: false,
+            bank_select: 0,
         }
     }
 }
@@ -200,9 +219,12 @@ type FlashPart = BlockingPartition<'static, NoopRawMutex, FlashT>;
 // step, so only one step's temporaries are on the stack at a time.
 
 static FLASH: StaticCell<FlashMutex<NoopRawMutex, RefCell<FlashT>>> = StaticCell::new();
-/// main loop's snapshot of the options (drawing, saving), see `copy_opts`
+/// main loop's snapshot of the options (drawing, saving, presets), see `copy_opts`
 static VIEW: StaticCell<Opts> = StaticCell::new();
 static FLASH_PERSIST: StaticCell<Option<FlashOptionsPersistence<FlashPart>>> = StaticCell::new();
+static PRESET_STORE: StaticCell<Option<PresetStore<FlashPart>>> = StaticCell::new();
+/// preset record buffer (load / write / edit buffer)
+static REC: StaticCell<[u8; preset::BLOB_MAX + 8]> = StaticCell::new();
 static APP: StaticCell<Mutex<RefCell<App>>> = StaticCell::new();
 /// Parsed bootinfo (manifest: name, tag, help texts, option window).
 static BOOTINFO: StaticCell<bootinfo::BootInfo> = StaticCell::new();
@@ -228,6 +250,67 @@ fn init_flash_persist(flash: &'static FlashMutex<NoopRawMutex, RefCell<FlashT>>,
                       window: Option<core::ops::Range<u32>>, opts: &mut Opts)
                       -> &'static mut Option<FlashOptionsPersistence<FlashPart>> {
     FLASH_PERSIST.init(FlashOptionsPersistence::open_partition(flash, window, opts))
+}
+
+#[inline(never)]
+fn init_preset_store(flash: &'static FlashMutex<NoopRawMutex, RefCell<FlashT>>,
+                     window: Option<core::ops::Range<u32>>)
+                     -> &'static mut Option<PresetStore<FlashPart>> {
+    PRESET_STORE.init(PresetStore::open_partition(flash, window))
+}
+
+#[inline(never)]
+fn init_rec() -> &'static mut [u8; preset::BLOB_MAX + 8] {
+    REC.init([0u8; preset::BLOB_MAX + 8])
+}
+
+/// Restore the edit buffer (sound + active location as at power-off) into
+/// `opts`. Without one, keep the sound from the system save and mark it as
+/// `init` (edited if it differs from the defaults).
+#[inline(never)]
+fn restore_edit(opts: &mut Opts, store: &mut Option<PresetStore<FlashPart>>,
+                rec: &mut [u8], default_hash: u32) -> PresetCtl {
+    let (active, snap) = store.as_mut()
+        .and_then(|s| s.load(preset::KEY_EDIT, rec))
+        .and_then(|n| preset::decode_edit(opts, &rec[..n]))
+        .unwrap_or((None, default_hash));
+    if let Some(a) = active {
+        preset::set_location(opts, a);
+    }
+    PresetCtl::new(preset::selected_slot(opts), active, snap, preset::sound_hash(opts))
+}
+
+/// Load location `loc` (factory sound, stored USER slot, or the default sound
+/// for an empty slot / `None` = init) into the live options, mirror it into
+/// `view`, and tell `ctl`. In place: no `Opts` copies on the shared stack.
+#[inline(never)]
+fn load_sound(app: &Mutex<RefCell<App>>, view: &mut Opts, ctl: &mut PresetCtl,
+              store: &mut Option<PresetStore<FlashPart>>, rec: &mut [u8],
+              loc: Option<preset::Loc>) {
+    let factory = loc.and_then(preset::factory_index);
+    let n = match (loc, factory) {
+        (Some(l), None) => store.as_mut().and_then(|s| s.load(l as u32, rec)),
+        _ => None,
+    };
+    let ok = critical_section::with(|cs| {
+        let live = &mut app.borrow_ref_mut(cs).ui.opts;
+        let ok = match (factory, n) {
+            (Some(i), _) => { tiliqua_fw::factory::apply(live, i); true }
+            (None, Some(n)) => preset::decode(live, &rec[..n]),
+            (None, None) => false,
+        };
+        if !ok {
+            preset::reset(live);
+        }
+        preset::copy_sound(view, live);
+        ok
+    });
+    ctl.loaded(loc, preset::sound_hash(view), loc.is_some() && !ok);
+    match loc {
+        Some(l) => info!("preset: load {} {}{}", preset::slot_name(l), preset::sound_name(l),
+                         if ok { "" } else { "(empty)" }),
+        None => info!("preset: init"),
+    }
 }
 
 #[inline(never)]
@@ -281,9 +364,15 @@ fn main() -> ! {
     let encoder = Encoder0::new(peripherals.ENCODER0);
     let pca9635 = Pca9635Driver::new(I2cDevice::new(i2c0));
     let vx = Vx::new(peripherals.VX_PERIPH);
-    // Options: defaults, then the saved options.
+    // Options: defaults, then the system save, then the edit buffer.
     let opts = init_view();
-    let flash_persist_opt = init_flash_persist(flash, window, opts);
+    let default_hash = preset::sound_hash(opts);
+    // Option storage window: upstream system options first, presets behind (preset.rs)
+    let (system_window, preset_window) = preset::split_window(window);
+    let flash_persist_opt = init_flash_persist(flash, system_window, opts);
+    let preset_store = init_preset_store(flash, preset_window);
+    let rec = init_rec();
+    let mut preset_ctl = restore_edit(opts, preset_store, rec, default_hash);
     let app = init_app(opts,
         |opts| ui::UI::new(opts, TICK_PERIOD_MS, encoder, pca9635, pmod), vx);
 
@@ -300,16 +389,23 @@ fn main() -> ! {
 
         loop {
 
-            let (draw_options, save_opts, wipe_opts, _now) = critical_section::with(|cs| {
+            let (draw_options, save_opts, wipe_opts,
+                 preset_write, preset_init, program_change, now) = critical_section::with(|cs| {
                 let mut app = app.borrow_ref_mut(cs);
                 copy_opts(opts, &app.ui.opts);
                 let save_opts = app.ui.opts.misc.save_opts.poll();
                 let wipe_opts = app.ui.opts.misc.wipe_opts.poll();
+                let preset_write = app.ui.opts.preset.write.poll();
+                let preset_init = app.ui.opts.preset.init.poll();
+                let program_change = core::mem::take(&mut app.program_change);
                 let now = app.uptime_ms;
 
                 (app.ui.draw() || app.ui.encoder_recently_touched(MENU_SHOW_MS),
                  save_opts,
                  wipe_opts,
+                 preset_write,
+                 preset_init,
+                 program_change,
                  now)
             });
 
@@ -341,10 +437,61 @@ fn main() -> ! {
                 });
             }
 
+            //
+            // Presets (preset.rs): load / write / init, edited marker, edit buffer
+            // autosave. Flash IO happens here, never in the tick ISR.
+            //
+
+            let sel = preset::selected_slot(opts);
+            let on_preset_page = opts.tracker.page.value == Page::Preset;
+            match preset_ctl.step(now, sel, on_preset_page, preset_write, preset_init, program_change) {
+                Action::Load(slot) => {
+                    load_sound(app, opts, &mut preset_ctl, preset_store, rec, Some(slot));
+                }
+                Action::Init => {
+                    load_sound(app, opts, &mut preset_ctl, preset_store, rec, None);
+                }
+                Action::Write(slot) => {
+                    let ok = match (preset_store.as_mut(), preset::encode(opts, rec)) {
+                        (Some(s), Some(n)) => s.save(slot as u32, &rec[..n]),
+                        _ => false,
+                    };
+                    if ok {
+                        preset_ctl.loaded(Some(slot), preset::sound_hash(opts), false);
+                        info!("preset: wrote {}", preset::slot_name(slot));
+                    } else {
+                        error!("preset: write {} failed", preset::slot_name(slot));
+                    }
+                }
+                Action::Show(slot) => {
+                    critical_section::with(|cs| {
+                        preset::set_location(&mut app.borrow_ref_mut(cs).ui.opts, slot);
+                    });
+                    preset::set_location(opts, slot);
+                }
+                Action::None => {}
+            }
+            let sound_hash = preset::sound_hash(opts);
+            let status = preset_ctl.status(preset::selected_slot(opts), sound_hash);
+            if status != opts.preset.status.value {
+                opts.preset.status.value = status.clone();
+                critical_section::with(|cs| {
+                    app.borrow_ref_mut(cs).ui.opts.preset.status.value = status;
+                });
+            }
+            if preset_ctl.autosave_due(now, sound_hash) {
+                if let Some(s) = preset_store.as_mut() {
+                    if let Some(n) = preset::encode_edit(opts, preset_ctl.active, preset_ctl.snap(), rec) {
+                        s.save(preset::KEY_EDIT, &rec[..n]);
+                    }
+                }
+                preset_ctl.autosaved(sound_hash);   // also on failure: no retry storm
+            }
+
             #[cfg(feature = "stack_watch")]
             {
                 tiliqua_fw::stack_watch::scan();
-                tiliqua_fw::stack_watch::report(_now, 10_000);
+                tiliqua_fw::stack_watch::report(now, 10_000);
             }
 
             let on_help_page = opts.tracker.page.value == Page::Help;

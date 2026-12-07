@@ -10,6 +10,7 @@ use serde_derive::{Serialize, Deserialize};
 pub enum Page {
     #[default]
     Help,
+    Preset,
     Gate,
     Comp,
     Drive,
@@ -73,6 +74,31 @@ impl MidiChannel {
             _ => Some(self as u8),
         }
     }
+}
+
+/// Preset bank (preset.rs): USER banks A / B (writable), F = factory (built in,
+/// read-only).
+#[repr(u8)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
+pub enum PresetBank {
+    #[default]
+    #[strum(serialize = "A")] A = 0,
+    #[strum(serialize = "B")] B = 1,
+    #[strum(serialize = "F")] F = 2,
+}
+
+#[repr(u8)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
+pub enum PatchNum {
+    #[default]
+    #[strum(serialize = "1")] P1 = 0,
+    #[strum(serialize = "2")] P2 = 1,
+    #[strum(serialize = "3")] P3 = 2,
+    #[strum(serialize = "4")] P4 = 3,
+    #[strum(serialize = "5")] P5 = 4,
+    #[strum(serialize = "6")] P6 = 5,
+    #[strum(serialize = "7")] P7 = 6,
+    #[strum(serialize = "8")] P8 = 7,
 }
 
 /// Drive shaper (gateware `drive.py` modes, same order).
@@ -229,6 +255,23 @@ int_params!(BendRangeParams<u8>   { step: 1, min: 0, max: 24 });
 pub struct HelpOpts {
     #[option(0)]
     pub scroll: IntOption<ScrollParams>,
+}
+
+// Presets (preset.rs): bank / patch select a location (selecting loads it);
+// write stores the sound there (two presses, USER banks only); init loads the
+// default sound. Status: active location (+ factory name), `*` = edited.
+#[derive(OptionPage, Clone)]
+pub struct PresetOpts {
+    #[option]
+    pub bank: EnumOption<PresetBank>,
+    #[option]
+    pub patch: EnumOption<PatchNum>,
+    #[option("init")]
+    pub status: StringOption,
+    #[option(false)]
+    pub write: ButtonOption<OneShotButtonParams>,
+    #[option(false)]
+    pub init: ButtonOption<OneShotButtonParams>,
 }
 
 #[derive(OptionPage, Clone)]
@@ -397,6 +440,8 @@ pub struct Opts {
     pub tracker: ScreenTracker<Page>,
     #[page(Page::Help)]
     pub help: HelpOpts,
+    #[page(Page::Preset)]
+    pub preset: PresetOpts,
     #[page(Page::Gate)]
     pub gate: GateOpts,
     #[page(Page::Comp)]

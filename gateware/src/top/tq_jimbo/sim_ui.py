@@ -27,8 +27,9 @@ subprocess calls at runtime:
   class template argument deduction), and points ``FIRMWARE_BIN_PATH`` at the
   ``sim_pages`` firmware (``firmware_sim.bin``, built next to ``firmware.bin``).
 - the simulator binary: not run by ``sim.py``; started here under a pty
-  (line-buffered UART log), stopped after the last page. The upstream harness
-  ends after 5 s simulated time (``sim_time``), so boot + 10 pages x 400 ms fit.
+  (line-buffered UART log), stopped after the last page. The harness ends after
+  5 s simulated time by default; the page run sets ``SIM_TIME_MS`` (boot + 13
+  pages x 400 ms).
 """
 
 import argparse
@@ -46,6 +47,7 @@ FW = os.path.join(JUNO, "fw")
 
 LAST_PAGE = "MISC"          # page names as logged by the firmware
 FRAMES_LAST_PAGE = 24      # frames to wait on the last page before stopping
+SIM_TIME_MS = 8000         # simulated time for the page run (sim_jimbo.cpp SIM_TIME_MS)
 TIMEOUT_S = int(os.environ.get("SIM_UI_TIMEOUT_S", "1800"))   # wall clock; raise on a loaded machine
 
 # Menu crop: the menu is a small block on an otherwise black frame. The previous
@@ -121,9 +123,14 @@ def capture(binary, out, full=False, log=False):
         os.remove(link)
     os.symlink(os.path.join(GATEWARE, "build"), link)
 
+    # 13 menu pages x 400 ms + boot need more than the harness's default 5 s;
+    # the sim_stack run (log) keeps its 5 s script
+    env = dict(os.environ)
+    if not log:
+        env["SIM_TIME_MS"] = str(SIM_TIME_MS)
     proc = subprocess.Popen(["script", "-q", "/dev/null", binary], cwd=out,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, start_new_session=True)
+                            stderr=subprocess.STDOUT, start_new_session=True, env=env)
     page, candidate, n_last, saved = "HELP", None, 0, []
 
     def save(frame, name):
@@ -171,7 +178,7 @@ def capture(binary, out, full=False, log=False):
         while not done:
             chunk = os.read(proc.stdout.fileno(), 4096)
             if not chunk:
-                break                           # harness reached its sim_time (5 s)
+                break                           # harness reached its sim_time
             buf += chunk.decode(errors="replace")
             while not done:
                 m = dvi.search(buf)

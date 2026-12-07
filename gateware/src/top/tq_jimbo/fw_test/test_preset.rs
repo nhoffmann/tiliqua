@@ -170,15 +170,15 @@ fn decode_resets_options_missing_from_the_record() {
 #[test]
 fn system_pages_are_not_part_of_a_preset() {
     let mut src = Opts::default();
-    src.cv.in0.tick_up();
+    src.cv_in.in0.tick_up();
     src.misc.midi_ch.tick_up();
     assert_eq!(record(&src), record(&Opts::default()));
 
     let mut dst = Opts::default();
-    dst.cv.in2.tick_up();
-    let cv_before = dst.cv.in2.value();
+    dst.cv_in.in2.tick_up();
+    let cv_before = dst.cv_in.in2.value();
     decode(&mut dst, &record(&edited(0)));
-    assert_eq!(dst.cv.in2.value(), cv_before, "load keeps CV routing");
+    assert_eq!(dst.cv_in.in2.value(), cv_before, "load keeps CV routing");
 }
 
 #[test]

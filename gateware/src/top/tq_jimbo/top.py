@@ -9,20 +9,27 @@ TQ-Jimbo: personal TQ-106 variant (no internal VCF / HPF; external filter). Copi
 
               Audio / CV
            ┌────┐
-           │in0 │◄─ CV (CV page; default pitch 1V/oct) / filter return (`loop`)
-           │in1 │◄─ CV (CV page; default filter cutoff 1V/oct)
-           │in2 │◄─ CV (CV page; default off)
-           │in3 │◄─ CV (CV page; default off)
+           │in0 │◄─ CV (CV IN page; default pitch 1V/oct) / filter return (`loop`)
+           │in1 │◄─ CV (CV IN page; default filter cutoff 1V/oct)
+           │in2 │◄─ CV (CV IN page; default off)
+           │in3 │◄─ CV (CV IN page; default off)
            └────┘
            ┌────┐
-           │out0│─► CV out (CV page; default filter CV) / dry send (`loop`)
-           │out1│─► CV out (CV page; default LFO)
+           │out0│─► CV out (CV OUT page; default filter CV) / dry send (`loop`)
+           │out1│─► CV out (CV OUT page; default LFO)
            │out2│─► audio out (L)
            │out3│─► audio out (R)
            └────┘
 
 Voices are controlled using a MIDI keyboard (TRS MIDI or USB host is
 supported, selected on the MISC page).
+
+Encoder: turn = select, press = edit (turn changes the value; fast turns take
+bigger steps, MISC `accel`), press again = done. Hold + turn = jump to another
+page from anywhere. PERF page: six slots for the controls used while playing;
+press + turn edits the parameter, hold the button on a slot to assign it (turn
+picks the parameter, press = done). The menu hides after MISC `menu` (2..16 s
+or always); values are shown with units under the controls.
 
     - Voice mix is sent to output channels 2 and 3 (last 2 jacks).
 
@@ -33,16 +40,16 @@ supported, selected on the MISC page).
       Dagger). The envelope drives a per-voice VCA. The filter is paraphonic:
       one filter envelope (FENV page, retrig or legato) and one filter CV (FCV
       page: offset + env + LFO + kbd tracking + bend / wheel + CV in), on a CV
-      output (source `fcv`, default out0), scaled by `scale` (V/oct, CV page).
+      output (source `fcv`, default out0), scaled by `scale` (V/oct, CV OUT page).
 
-    - Routing (CV page `route`): `direct` = chorus -> out2 / out3 -> filter;
+    - Routing (CV OUT page `route`): `direct` = chorus -> out2 / out3 -> filter;
       `loop` = insert loop: dry mono mix on out0 -> filter -> in0 -> chorus.
 
     - Oscillator: Juno DCO per voice (curved saw, pulse with width, sub-oscillator
       one octave down, shared noise), band-limited (PolyBLEP), mixed with the
       DCO page settings.
 
-    - CV inputs (CV page): each jack has a target and a bipolar amount. Pitch and
+    - CV inputs (CV IN page): each jack has a target and a bipolar amount. Pitch and
       cutoff (1V/oct at amount 1.0) are applied in gateware at audio rate; the
       other targets (PW, env amount, LFO rate / vibrato / VCF depth,
       portamento, level, drive) by the firmware at its 200 Hz tick (+-5 V at
@@ -77,7 +84,7 @@ then the output stage (level, optional drive into a soft limiter).
                                   │OUT (4x)├──────► out2 (L)
                                   └────────┴──────► out3 (R)
 
-CV outputs out0 / out1 (CV page): LFO (+-5 V), envelope of the last-played voice
+CV outputs out0 / out1 (CV OUT page): LFO (+-5 V), envelope of the last-played voice
 (0..8 V), its gate (0 / 5 V), its note as 1V/oct pitch (C4 = 0 V), the filter CV
 (`fcv`, +-8 V) or the filter envelope (`fenv`, 0..8 V). MIDI clock is not used.
 
@@ -89,6 +96,10 @@ can also be used to control most of these through CCs as follows:
         Page    Parameter     CC  Description
         ────    ─────────     ──  ───────────
         HELP    scroll         -  scroll help text up/down
+
+        PERF    p1..p6         -  performance slots (any sound parameter;
+                                   default cutoff, env amt, filter decay,
+                                   amp release, LFO rate, chorus)
 
         PRESET  group          -  user (A1..H8) / 60 A / 60 B (Juno-60 factory,
                                    banks 1..7) / 106 A / 106 B (Juno-106 factory)
@@ -152,7 +163,10 @@ can also be used to control most of these through CCs as follows:
         MISC    midi-ch        -  filter MIDI to specific channel (default: all)
         MISC    usb-host       -  enable USB host MIDI (disables TRS)
         MISC    serial-debug   -  dump MIDI data out serial port
-        MISC    save-opts      -  save the system options (CV, MISC) to flash
+        MISC    theme          -  menu colours: normal / contrast (default)
+        MISC    menu           -  menu timeout: 2 / 4 / 8 / 16 s / always
+        MISC    accel          -  encoder acceleration on / off
+        MISC    save-opts      -  save the system options (PERF, CV, MISC) to flash
         MISC    wipe-opts      -  reset all options to defaults (keeps presets)
 
     MIDI CC 1 (mod wheel) adds vibrato (Juno-106 LFO lever, VOICE `wheel`
@@ -160,7 +174,7 @@ can also be used to control most of these through CCs as follows:
     LFO `mode` manual it also brings in the patch's LFO (DCO and VCF depth). Pitch bend: range 0..12 semitones (VOICE `bend`), optionally
     also to the filter (VOICE `bend-vcf`). CC 64 (sustain pedal) holds voices.
 
-    Presets store the VOICE, LFO, DCO, VCF, ENV and FX pages. The current
+    Presets store the VOICE, LFO, DCO, FCV, FENV, ENV and FX pages. The current
     sound (edit buffer) and preset location are saved automatically 2 s after
     the last change and restored at power-on.
 

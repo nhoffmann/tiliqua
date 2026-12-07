@@ -7,6 +7,7 @@ use serde_derive::{Serialize, Deserialize};
 pub enum Page {
     #[default]
     Help,
+    Perf,
     Preset,
     Voice,
     Lfo,
@@ -15,7 +16,8 @@ pub enum Page {
     Fenv,
     Env,
     Fx,
-    Cv,
+    CvIn,
+    CvOut,
     Misc,
 }
 
@@ -154,6 +156,40 @@ pub enum EnvPolarity {
     Neg,
 }
 
+// Menu colours (theme.rs): the upstream linear palette, or high contrast (grey /
+// white text, amber for the selection and lit LEDs).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
+#[strum(serialize_all = "kebab-case")]
+pub enum Theme {
+    Normal,
+    #[default]
+    Contrast,
+}
+
+// How long the menu stays on screen after the last encoder touch.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
+pub enum MenuTimeout {
+    #[strum(serialize = "2 s")] S2,
+    #[default]
+    #[strum(serialize = "4 s")] S4,
+    #[strum(serialize = "8 s")] S8,
+    #[strum(serialize = "16 s")] S16,
+    #[strum(serialize = "always")] Always,
+}
+
+impl MenuTimeout {
+    /// Milliseconds, `None` = menu always shown.
+    pub fn ms(self) -> Option<u32> {
+        match self {
+            Self::S2 => Some(2000),
+            Self::S4 => Some(4000),
+            Self::S8 => Some(8000),
+            Self::S16 => Some(16000),
+            Self::Always => None,
+        }
+    }
+}
+
 #[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
 #[strum(serialize_all = "kebab-case")]
 pub enum UsbHost {
@@ -243,6 +279,8 @@ pub enum PatchNum {
     #[strum(serialize = "8")] P8 = 7,
 }
 
+pub use crate::perf::PerfParam;
+
 int_params!(PageNumParams<u16>    { step: 1, min: 0, max: 0 });
 int_params!(BendParams<u16>       { step: 1, min: 0, max: 12 });
 int_params!(CvAmtParams<i16>      { step: 512, min: -16384, max: 16384, format: IntFormat::Scaled { divisor: 16384, precision: 2, suffix: "" } });
@@ -257,7 +295,8 @@ int_params!(KbdTrackParams<u16>   { step: 2048, min: 0, max: 32768, format: IntF
 // ADSR times: knob = Juno-106 slider / 127 (fw env.rs maps it to KR-106-measured times)
 int_params!(AdsrTimeParams<u16>  { step: 1024, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
 int_params!(AdsrLevelParams<u16> { step: 1024, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
-int_params!(ScrollParams<u8>      { step: 1, min: 0, max: 125 });
+// help text ~180 lines, 28 visible (upstream draw_help)
+int_params!(ScrollParams<u8>      { step: 1, min: 0, max: 160 });
 
 button_params!(OneShotButtonParams { mode: ButtonMode::OneShot });
 
@@ -416,9 +455,9 @@ pub struct AdsrOpts {
     pub release: IntOption<AdsrTimeParams>,
 }
 
-// CV jacks: in0..in3 target + amount, out0 / out1 source.
+// CV input jacks: in0..in3 target + amount (page CV IN).
 #[derive(OptionPage, Clone)]
-pub struct CvOpts {
+pub struct CvInOpts {
     #[option(CvTarget::Pitch)]
     pub in0: EnumOption<CvTarget>,
     #[option(16384)]
@@ -435,6 +474,12 @@ pub struct CvOpts {
     pub in3: EnumOption<CvTarget>,
     #[option(16384)]
     pub amt3: IntOption<CvAmtParams>,
+}
+
+// CV outputs out0 / out1, audio routing (direct / insert loop) and the filter CV
+// scale (page CV OUT).
+#[derive(OptionPage, Clone)]
+pub struct CvOutOpts {
     #[option(CvOutSrc::Fcv)]
     pub out0: EnumOption<CvOutSrc>,
     #[option(CvOutSrc::Lfo)]
@@ -443,6 +488,26 @@ pub struct CvOpts {
     pub route: EnumOption<Routing>,
     #[option(16384)]
     pub scale: IntOption<FcvScaleParams>,
+}
+
+// Performance page (perf.rs): six slots, each showing one sound parameter
+// (`PerfParam`). Press + turn edits the parameter itself; a long press on a slot
+// switches it to assign mode (turn picks the parameter, press ends). System
+// options, not part of a preset.
+#[derive(OptionPage, Clone)]
+pub struct PerfOpts {
+    #[option(PerfParam::Cutoff)]
+    pub p1: EnumOption<PerfParam>,
+    #[option(PerfParam::EnvAmt)]
+    pub p2: EnumOption<PerfParam>,
+    #[option(PerfParam::FenvDecay)]
+    pub p3: EnumOption<PerfParam>,
+    #[option(PerfParam::EnvRelease)]
+    pub p4: EnumOption<PerfParam>,
+    #[option(PerfParam::LfoRate)]
+    pub p5: EnumOption<PerfParam>,
+    #[option(PerfParam::Chorus)]
+    pub p6: EnumOption<PerfParam>,
 }
 
 #[derive(OptionPage, Clone)]
@@ -455,6 +520,12 @@ pub struct MiscOpts {
     pub usb_host: EnumOption<UsbHost>,
     #[option]
     pub serial_debug: EnumOption<UsbMidiSerialDebug>,
+    #[option]
+    pub theme: EnumOption<Theme>,
+    #[option]
+    pub menu: EnumOption<MenuTimeout>,
+    #[option(Switch::On)]
+    pub accel: EnumOption<Switch>,
     #[option(false)]
     pub save_opts: ButtonOption<OneShotButtonParams>,
     #[option(false)]
@@ -466,6 +537,8 @@ pub struct Opts {
     pub tracker: ScreenTracker<Page>,
     #[page(Page::Help)]
     pub help: HelpOpts,
+    #[page(Page::Perf)]
+    pub perf: PerfOpts,
     #[page(Page::Preset)]
     pub preset: PresetOpts,
     #[page(Page::Voice)]
@@ -482,8 +555,10 @@ pub struct Opts {
     pub adsr: AdsrOpts,
     #[page(Page::Fx)]
     pub effect: EffectOpts,
-    #[page(Page::Cv)]
-    pub cv: CvOpts,
+    #[page(Page::CvIn)]
+    pub cv_in: CvInOpts,
+    #[page(Page::CvOut)]
+    pub cv: CvOutOpts,
     #[page(Page::Misc)]
     pub misc: MiscOpts,
 }

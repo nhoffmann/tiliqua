@@ -96,7 +96,9 @@ int main(int argc, char** argv) {
         printf("sim_jimbo: %zu MIDI events from %s\n", midi.size(), midi_path);
     }
 
-    uint64_t sim_time = 5000e9;     // ps; extended once the start mark is known
+    // ps; extended once the start mark is known. SIM_TIME_MS: sim_ui (13 menu pages)
+    const char *sim_ms_env = getenv("SIM_TIME_MS");
+    uint64_t sim_time = (uint64_t)((sim_ms_env ? atof(sim_ms_env) : 5000.0) * 1e9);
     if (scripted) sim_time = 60000e9;   // boot timeout
 
     // Exact clock edges in ps (the upstream harness steps whole ns and rounds each

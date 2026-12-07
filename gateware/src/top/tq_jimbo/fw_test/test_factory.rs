@@ -102,13 +102,13 @@ fn options_outside_a_juno_106_patch_are_reset() {
     o.voice.assign.value = AssignMode::Unison;
     o.effect.drive.value = 4096;
     o.voice.wheel_vcf.value = 20000;
-    o.cv.amt0.value = 77;                       // system option: untouched
+    o.cv_in.amt0.value = 77;                       // system option: untouched
     apply_j106(&mut o, &testbank::synthetic_record(128, 5).1);
     assert_eq!(o.voice.porta.value, 0);
     assert_eq!(o.voice.assign.value, AssignMode::Poly);
     assert_eq!(o.effect.drive.value, 0);
     assert_eq!(o.voice.wheel_vcf.value, 0, "wheel-vcf off on factory patches");
-    assert_eq!(o.cv.amt0.value, 77);
+    assert_eq!(o.cv_in.amt0.value, 77);
 }
 
 fn every_patch(b: &Bank) -> Vec<Patch> {

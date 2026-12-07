@@ -49,10 +49,6 @@ pub const TICK_PERIOD_MS: u32 = 5;
 const HUE: u8 = 10;
 const PERSIST: u8 = 15;
 const PERSIST_HELP: u8 = 64;
-/// Keep the menu on screen this long after the last encoder touch. The shared
-/// UI library hides it after 1 s (`encoder_fade_ms`), which is short on a synth
-/// with no scope behind the menu.
-const MENU_SHOW_MS: u32 = 4000;
 
 /// Mod wheel fully up at full `wheel-vcf`: cutoff +5 octaves (normalized octaves raw).
 const WHEEL_VCF_RANGE: i32 = 16384;
@@ -65,7 +61,7 @@ const BEND_VCF_RANGE: i32 = 6554;
 #[cfg(feature = "sim_pages")]
 fn sim_step_pages(opts: &mut Opts) -> bool {
     use portable_atomic::{AtomicU32, Ordering};
-    const SIM_PAGE_TICKS: u32 = 80; // 400 ms: previous page fades out; 10 pages fit the 5 s sim
+    const SIM_PAGE_TICKS: u32 = 80; // 400 ms: previous page fades out (sim_ui sets the sim time)
     static TICKS: AtomicU32 = AtomicU32::new(0);
     let t = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
     if t % SIM_PAGE_TICKS != 0 {
@@ -76,6 +72,10 @@ fn sim_step_pages(opts: &mut Opts) -> bool {
     let after = opts.page().value();
     if after == before {
         return false;
+    }
+    // first control selected: the screenshot shows the value line
+    if opts.tracker.page.value != Page::Help && !opts.view().options().is_empty() {
+        opts.set_selected(Some(0));
     }
     info!("sim_pages: page {}", after.as_str());
     true
@@ -189,9 +189,9 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
         // CV inputs (fw cv.rs): pitch / cutoff routed in gateware at audio rate,
         // other targets as knob offsets here
         // Routing B (insert loop): in0 is the filter return, not a CV input
-        let in0 = if opts.cv.route.value == Routing::Loop { CvTarget::Off } else { opts.cv.in0.value };
-        let cv_targets = [in0, opts.cv.in1.value, opts.cv.in2.value, opts.cv.in3.value];
-        let cv_amts = [opts.cv.amt0.value, opts.cv.amt1.value, opts.cv.amt2.value, opts.cv.amt3.value];
+        let in0 = if opts.cv.route.value == Routing::Loop { CvTarget::Off } else { opts.cv_in.in0.value };
+        let cv_targets = [in0, opts.cv_in.in1.value, opts.cv_in.in2.value, opts.cv_in.in3.value];
+        let cv_amts = [opts.cv_in.amt0.value, opts.cv_in.amt1.value, opts.cv_in.amt2.value, opts.cv_in.amt3.value];
         let cv_samples = app.ui.pmod.sample_i();
         let cv_jack = app.ui.pmod.jack();
         let cvk = |knob: u16, t: CvTarget| -> u16 {
@@ -386,7 +386,7 @@ fn build_cc_mapper(opts: &Opts) -> MidiCcMapper {
 
 static I2C0_BUS: StaticCell<I2cBus<I2c0>> = StaticCell::new();
 
-type Ui = ui::UI<Encoder0, EurorackPmod0, I2cDevice<'static, I2c0>, Opts>;
+type Ui = tiliqua_fw::jimbo_ui::UI<EurorackPmod0, I2cDevice<'static, I2c0>>;
 
 struct App {
     ui: Ui,
@@ -605,9 +605,7 @@ fn main() -> ! {
     // Create App instance
     //
 
-    palette::ColorPalette::default().write_to_hardware(&mut display);
-
-    let encoder = Encoder0::new(peripherals.ENCODER0);
+    let encoder = tiliqua_fw::jimbo_ui::JimboEncoder::new(peripherals.ENCODER0);
     let pca9635 = Pca9635Driver::new(I2cDevice::new(i2c0));
     let synth = Synth::new(peripherals.SYNTH_PERIPH);
     // Options: defaults, then the system save, then the edit buffer.
@@ -624,7 +622,7 @@ fn main() -> ! {
     let rec = init_rec();
     let mut preset_ctl = restore_edit(opts, preset_store, rec, default_patch_hash);
     let app = init_app(opts,
-        |opts| ui::UI::new(opts, TICK_PERIOD_MS, encoder, pca9635, pmod), synth);
+        |opts| tiliqua_fw::jimbo_ui::UI::new(opts, TICK_PERIOD_MS, encoder, pca9635, pmod), synth);
 
     handler!(tick_isr = || tick_handler(app));
 
@@ -639,10 +637,12 @@ fn main() -> ! {
 
         let mut last_attached_state = AttachedState::NotAttached;
         let mut last_opt_host_enabled = false;
+        // menu colours (MISC `theme`), written on change
+        let mut theme: Option<Theme> = None;
 
         loop {
 
-            let (draw_options, save_opts, wipe_opts,
+            let (draw_options, perf_assign, save_opts, wipe_opts,
                  preset_write, preset_init, program_change, now) = critical_section::with(|cs| {
                 let mut app = app.borrow_ref_mut(cs);
                 // Snapshot of the options for this iteration (drawing, presets)
@@ -705,7 +705,8 @@ fn main() -> ! {
                 // Copy out all the bits of state we need for drawing
                 //
 
-                (app.ui.draw() || app.ui.encoder_recently_touched(MENU_SHOW_MS),
+                (app.ui.draw(),
+                 app.ui.perf_assign,
                  save_opts,
                  wipe_opts,
                  preset_write,
@@ -864,6 +865,11 @@ fn main() -> ! {
 
             let on_help_page = opts.tracker.page.value == Page::Help;
 
+            if theme != Some(opts.misc.theme.value) {
+                theme = Some(opts.misc.theme.value);
+                tiliqua_fw::theme::apply(opts.misc.theme.value, &mut display);
+            }
+
             // Juno-style screen (panel.rs): patch display always (like the 106's LED
             // display); section bar + panel / text menu while the menu is shown.
             let cx = (h_active / 2) as i32;
@@ -878,11 +884,12 @@ fn main() -> ! {
                     draw::draw_options(&mut display, &*opts, h_active/2-30, v_active-100,
                                        HUE).ok();
                 } else {
-                    tiliqua_fw::panel::draw_sections(&mut display, &opts, cx, 132, HUE).ok();
+                    tiliqua_fw::panel::draw_sections(&mut display, &opts, cx, 150, HUE).ok();
                     if tiliqua_fw::panel::is_panel_page(page) {
-                        tiliqua_fw::panel::draw_panel(&mut display, &opts, cx, 172, 470, HUE).ok();
+                        tiliqua_fw::panel::draw_panel(&mut display, &opts, cx, 200, 900,
+                                                      perf_assign, HUE).ok();
                     } else if tiliqua_fw::panel::is_row_page(page) {
-                        tiliqua_fw::panel::draw_rows(&mut display, &opts, cx, 160, HUE).ok();
+                        tiliqua_fw::panel::draw_rows(&mut display, &opts, cx, 180, HUE).ok();
                     } else {
                         draw::draw_options(&mut display, &*opts, h_active/2-30, 175,
                                            HUE).ok();
@@ -902,8 +909,8 @@ fn main() -> ! {
                         }
                     });
                     draw::draw_adsr(&mut display,
-                        h_active/2-62, 362,
-                        125, 40,
+                        h_active/2-125, 470,
+                        250, 80,
                         opts.adsr.attack.value,
                         opts.adsr.decay.value,
                         opts.adsr.sustain.value,
@@ -923,8 +930,8 @@ fn main() -> ! {
                         }
                     });
                     draw::draw_adsr(&mut display,
-                        h_active/2-62, 362,
-                        125, 40,
+                        h_active/2-125, 470,
+                        250, 80,
                         opts.fenv.attack.value,
                         opts.fenv.decay.value,
                         opts.fenv.sustain.value,
@@ -939,8 +946,8 @@ fn main() -> ! {
                                  opts.dco.pulse.value == Switch::On, opts.dco.pw.value,
                                  opts.dco.sub.value);
                     draw::draw_waveform_preview(&mut display,
-                        h_active/2-62, 362,
-                        125, 40,
+                        h_active/2-125, 470,
+                        250, 80,
                         HUE,
                         &preview).ok();
                 }

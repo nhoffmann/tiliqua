@@ -24,6 +24,11 @@ pub mod cv;
 pub mod vcf;
 pub mod env;
 pub mod panel;
+pub mod perf;
+pub mod units;
+pub mod gesture;
+pub mod theme;
+pub mod jimbo_ui;
 
 #[cfg(feature = "stack_watch")]
 pub mod stack_watch;

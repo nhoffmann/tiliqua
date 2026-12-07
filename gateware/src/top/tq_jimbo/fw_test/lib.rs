@@ -8,6 +8,24 @@ pub mod preset;
 pub mod factory;
 #[path = "../fw/src/bank.rs"]
 pub mod bank;
+#[path = "../fw/src/perf.rs"]
+pub mod perf;
+#[path = "../fw/src/units.rs"]
+pub mod units;
+#[path = "../fw/src/gesture.rs"]
+pub mod gesture;
+// micromath::F32Ext is only needed on the riscv target (no std float methods)
+#[allow(unused_imports)]
+#[path = "../fw/src/env.rs"]
+pub mod env;
+// micromath::F32Ext is only needed on the riscv target (no std float methods)
+#[allow(unused_imports)]
+#[path = "../fw/src/lfo.rs"]
+pub mod lfo;
+// micromath::F32Ext is only needed on the riscv target (no std float methods)
+#[allow(unused_imports)]
+#[path = "../fw/src/glide.rs"]
+pub mod glide;
 
 #[cfg(test)]
 mod test_preset;
@@ -15,6 +33,8 @@ mod test_preset;
 mod test_factory;
 #[cfg(test)]
 mod test_bank;
+#[cfg(test)]
+mod test_ui;
 
 /// Factory banks for the tests. The bank is global state (`bank::install`), so
 /// every test that depends on it runs inside `testbank::with` (one at a time).
@@ -83,4 +103,12 @@ pub mod testbank {
         }
         f()
     }
+}
+
+/// Pages drawn as panel columns (mirrors `panel::is_panel_page`; panel.rs needs
+/// the graphics crates and is not compiled here).
+#[cfg(test)]
+pub fn panel_pages() -> [options::Page; 8] {
+    use options::Page::*;
+    [Perf, Voice, Lfo, Dco, Vcf, Fenv, Env, Fx]
 }

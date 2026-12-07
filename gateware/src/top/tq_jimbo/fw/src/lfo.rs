@@ -41,10 +41,15 @@ pub fn rate_inc(k: u16) -> u32 {
     (rate_hz(k) / FS * 4294967296.0 + 0.5) as u32
 }
 
+/// Delay knob -> fade-in time in seconds (linear, to full depth; menu display).
+pub fn delay_s(k: u16) -> f32 {
+    table(k, &DELAY95_S, false) / 0.95
+}
+
 /// Delay knob -> amplitude step per frame. Our fade-in is linear: full time =
 /// measured 95 % time / 0.95.
 pub fn delay_step(k: u16) -> u32 {
-    let seconds = table(k, &DELAY95_S, false) / 0.95;
+    let seconds = delay_s(k);
     let frames = seconds * FS;
     if frames < 1.0 {
         1 << 30

@@ -48,7 +48,7 @@ fn label(name: &str) -> &str {
         "rate" => "RATE", "delay" => "DELAY", "mode" => "MODE",
         "range" => "RANGE", "lfo" => "LFO", "pw" => "PW", "pwm-mode" => "PWM",
         "pulse" => "PULSE", "saw" => "SAW", "sub" => "SUB", "noise" => "NOISE",
-        "hpf" => "HPF", "cutoff" => "FREQ", "reso" => "RES", "env-pol" => "POL",
+        "cutoff" => "FREQ", "env-pol" => "POL",
         "env-amt" => "ENV", "kbd-track" => "KYBD",
         "vca-mode" => "VCA", "attack" => "A", "decay" => "D", "sustain" => "S",
         "release" => "R",
@@ -61,7 +61,6 @@ fn label(name: &str) -> &str {
 fn led_labels(name: &str) -> &'static [&'static str] {
     match name {
         "range" => &["16'", "8'", "4'"],
-        "hpf" => &["0", "1", "2", "3"],
         "chorus" => &["off", "I", "II", "I+II"],
         "assign" => &["poly", "uni"],
         "pwm-mode" => &["man", "lfo"],

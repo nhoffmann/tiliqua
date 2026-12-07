@@ -40,20 +40,6 @@ pub enum DcoRange {
     Ft4 = 2,
 }
 
-// Juno HPF positions (JunoFx): bass boost, flat, 240 Hz, 720 Hz.
-#[repr(u8)]
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
-#[strum(serialize_all = "kebab-case")]
-pub enum HpfMode {
-    Boost = 0,
-    #[default]
-    Flat = 1,
-    #[strum(serialize = "240hz")]
-    Hz240 = 2,
-    #[strum(serialize = "720hz")]
-    Hz720 = 3,
-}
-
 // Juno chorus (JunoFx): off, I, II, I+II.
 #[repr(u8)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
@@ -79,7 +65,6 @@ pub enum CvTarget {
     Pitch,
     Cutoff,
     Pw,
-    Reso,
     EnvAmt,
     LfoRate,
     Vibrato,
@@ -243,7 +228,6 @@ int_params!(PwParams<u16>         { step: 2048, min: 0, max: 32768, format: IntF
 int_params!(CutoffParams<u16>     { step: 512, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
 int_params!(EnvAmtParams<u16>     { step: 1024, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
 int_params!(KbdTrackParams<u16>   { step: 2048, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
-int_params!(ResoParams<u16>       { step: 2048, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
 // ADSR times: knob = Juno-106 slider / 127 (fw env.rs maps it to KR-106-measured times)
 int_params!(AdsrTimeParams<u16>  { step: 1024, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
 int_params!(AdsrLevelParams<u16> { step: 1024, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
@@ -312,7 +296,8 @@ pub struct VoiceOpts {
 
 // Juno LFO (JunoLfo): one global triangle LFO with delay (fade-in after a new
 // note). Knobs = Juno-106 sliders, KR-106-measured curves (fw lfo.rs).
-// Pages and option order follow the Juno-106 panel: LFO, DCO, VCF (incl. HPF),
+// Pages and option order follow the Juno-106 panel: LFO, DCO, VCF (no resonance /
+// HPF in TQ-Jimbo: filtering is external),
 // ENV (VCA mode + ADSR), FX (chorus, output level, drive).
 #[derive(OptionPage, Clone)]
 pub struct LfoOpts {
@@ -350,12 +335,8 @@ pub struct DcoOpts {
 // the Juno-106 VCF FREQ slider (fw vcf.rs). Keyboard tracking relative to C4.
 #[derive(OptionPage, Clone)]
 pub struct VcfOpts {
-    #[option]
-    pub hpf: EnumOption<HpfMode>,
     #[option(11469)]
     pub cutoff: IntOption<CutoffParams>,
-    #[option(16384)]
-    pub reso: IntOption<ResoParams>,
     #[option]
     pub env_pol: EnumOption<EnvPolarity>,
     #[option(19661)]

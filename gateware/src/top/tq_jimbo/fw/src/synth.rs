@@ -33,9 +33,9 @@ impl Synth {
         ]
     }
 
-    /// HPF position (0 boost, 1 flat, 2 240 Hz, 3 720 Hz) and chorus (0 off, 1 I, 2 II, 3 I+II).
-    pub fn set_fx(&mut self, hpf: u8, chorus: u8)  {
-        self.registers.fx().write(|w| unsafe { w.hpf().bits(hpf).chorus().bits(chorus) } );
+    /// Chorus (0 off, 1 I, 2 II, 3 I+II).
+    pub fn set_fx(&mut self, chorus: u8)  {
+        self.registers.fx().write(|w| unsafe { w.chorus().bits(chorus) } );
     }
 
     /// Output pre-gain (level x drive) * 8192 (gateware: `drive << 2`, SQ(3,15)).
@@ -46,10 +46,6 @@ impl Synth {
     /// Output post-gain, UQ(0,16).
     pub fn set_out_gain(&mut self, value: u16)  {
         self.registers.out_gain().write(|w| unsafe { w.value().bits(value) } );
-    }
-
-    pub fn set_reso(&mut self, value: u16)  {
-        self.registers.reso().write(|w| unsafe { w.value().bits(value) } );
     }
 
     /// Envelope -> cutoff amount, bipolar (i16: -32768..32767 = -1.0..1.0).

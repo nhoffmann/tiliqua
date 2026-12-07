@@ -29,9 +29,9 @@ supported, selected on the MISC page).
     - Note velocity is ignored, as on the Juno-106: every note uses the full
       envelope (filter and VCA).
 
-    - Filter cutoff is exponential (Juno-style): cutoff knob + keyboard tracking +
-      bender (computed per voice by firmware) + env amount x envelope + cutoff CV
-      (1V/oct, computed per voice in gateware). The envelope also drives a per-voice VCA.
+    - No internal filter: the output goes to an external filter (Shakmat Dual
+      Dagger). The envelope drives a per-voice VCA. The VCF page settings are
+      not applied yet (they become the filter CV output).
 
     - Oscillator: Juno DCO per voice (curved saw, pulse with width, sub-oscillator
       one octave down, shared noise), band-limited (PolyBLEP), mixed with the
@@ -39,12 +39,12 @@ supported, selected on the MISC page).
 
     - CV inputs (CV page): each jack has a target and a bipolar amount. Pitch and
       cutoff (1V/oct at amount 1.0) are applied in gateware at audio rate; the
-      other targets (PW, resonance, env amount, LFO rate / vibrato / VCF depth,
+      other targets (PW, env amount, LFO rate / vibrato / VCF depth,
       portamento, level, drive) by the firmware at its 200 Hz tick (+-5 V at
       amount 1.0 = the whole knob range). Unpatched jacks do nothing.
 
 All 6 voices are summed to mono (Juno-style); the stereo image comes from the
-chorus. End of chain: 4-position HPF, BBD-style chorus (off / I / II / I+II),
+chorus. End of chain: BBD-style chorus (off / I / II / I+II),
 then the output stage (level, optional drive into a soft limiter).
 
     .. code-block:: text
@@ -56,15 +56,10 @@ then the output stage (level, optional drive into a soft limiter).
                 └─────────────┘   │ Voices  │ (x6, LFO: vibrato / PWM / VCF)
                                   │   DCO   │ (saw / pulse / sub / noise)
                                   │    ▼    │
-                                  │ Ladder  │ (cutoff, reso, env, kbd)
-                                  │    ▼    │
                                   │   VCA   │ (ADSR or gate)
                                   └────┬────┘
                                   ┌────▼────┐
                                   │Mix mono │
-                                  └────┬────┘
-                                  ┌────▼────┐
-                                  │   HPF   │ (`hpf` setting)
                                   └────┬────┘
                                   ┌────▼────┐
                                   │ Chorus  │ (`chorus` setting, mono -> stereo)
@@ -127,12 +122,10 @@ can also be used to control most of these through CCs as follows:
         DCO     noise         21  noise level
 
         VCF     cutoff        26  filter cutoff (exponential)
-        VCF     reso          23  ladder resonance (self-oscillates near max)
         VCF     env-amt       27  envelope -> cutoff amount
         VCF     env-pol       28  envelope polarity (+/-)
         VCF     kbd-track     29  keyboard tracking (0 = off, 1 = 100 %)
         VCF     lfo           34  LFO -> cutoff
-        VCF     hpf           36  HPF: bass boost / flat / 240 Hz / 720 Hz
 
         ENV     vca-mode      35  VCA follows envelope or gate
         ENV     attack        30  envelope attack (VCF + VCA)
@@ -205,8 +198,7 @@ class JunoSynth(wiring.Component):
 
     drive: In(unsigned(16))       # output pre-gain (level x drive, juno_output)
     out_gain: In(unsigned(16), init=65535)   # output post-gain UQ(0,16) (drive compensation)
-    reso: In(unsigned(16))
-    env_amt: In(ASQ)
+    env_amt: In(ASQ)              # unused until the filter CV (step 3)
     attack_rate: In(unsigned(32))
     decay_rate: In(unsigned(17))
     sustain_level: In(MultiADSR.EnvUQ)
@@ -220,10 +212,9 @@ class JunoSynth(wiring.Component):
     sub_gain: In(unsigned(16))
     noise_gain: In(unsigned(16))
 
-    # VCA mode, DCO range, HPF / chorus and LFO
+    # VCA mode, DCO range, chorus and LFO
     vca_gate_mode: In(1)
     dco_range: In(2)
-    hpf_mode: In(2)
     chorus_mode: In(2)
     lfo_rate_inc: In(unsigned(32))
     lfo_delay_step: In(unsigned(32))
@@ -251,7 +242,8 @@ class JunoSynth(wiring.Component):
     # Jack detection (directly from pmod hardware)
     jack: In(unsigned(8))
 
-    # Per-voice cutoff base (firmware: knob + keyboard tracking + bend / mod wheel)
+    # Per-voice cutoff base (firmware: knob + keyboard tracking + bend / mod wheel);
+    # unused until the filter CV (step 3)
     voice_cutoff_base: In(ASQ).array(N_VOICES)
 
     voice_states: Out(JunoVoiceState).array(N_VOICES)
@@ -345,16 +337,11 @@ class JunoSynth(wiring.Component):
                 voice_block.voice_gates[n].eq(voice_tracker.o[n].gate),
                 voice_block.voice_pitch_base[n].eq(pitch),
                 voice_block.voice_velocity[n].eq(vel_out),
-                voice_block.voice_cutoff_base[n].eq(self.voice_cutoff_base[n]),
                 voice_tracker.voice_active[n].eq(voice_block.voice_active[n]),
             ]
 
         # global params
         m.d.comb += [
-            voice_block.reso.eq(self.reso),
-            voice_block.env_amt.eq(self.env_amt),
-            # CV -> filter cutoff, 1V/oct (selected jack, juno_cv)
-            voice_block.cutoff_cv.eq(cv_router.cutoff),
             voice_block.attack_rate.eq(self.attack_rate),
             voice_block.decay_rate.eq(self.decay_rate),
             voice_block.sustain_level.eq(self.sustain_level),
@@ -367,7 +354,6 @@ class JunoSynth(wiring.Component):
             voice_block.noise_gain.eq(self.noise_gain),
             voice_block.vca_gate_mode.eq(self.vca_gate_mode),
             voice_block.dco_range.eq(self.dco_range),
-            voice_block.hpf_mode.eq(self.hpf_mode),
             voice_block.chorus_mode.eq(self.chorus_mode),
             voice_block.lfo_rate_inc.eq(self.lfo_rate_inc),
             voice_block.lfo_delay_step.eq(self.lfo_delay_step),
@@ -379,7 +365,7 @@ class JunoSynth(wiring.Component):
             voice_block.lfo_vcf_depth.eq(self.lfo_vcf_depth),
         ]
 
-        # JunoCore stereo output (HPF + chorus inside) -> output stage (juno_output):
+        # JunoCore stereo output (chorus inside) -> output stage (juno_output):
         # pre-gain (level x drive) -> soft-knee limiter LUT -> post-gain
         m.submodules.vb_split2 = vb_split2 = dsp.Split(n_channels=2, source=voice_block.o)
         post_gain = Signal(dsp.mac.SQNative)
@@ -438,9 +424,6 @@ class SynthPeripheral(wiring.Component):
         value: csr.Field(csr.action.W, unsigned(16))
 
     class OutGain(csr.Register, access="w"):
-        value: csr.Field(csr.action.W, unsigned(16))
-
-    class Reso(csr.Register, access="w"):
         value: csr.Field(csr.action.W, unsigned(16))
 
     class AttackRate(csr.Register, access="w"):
@@ -515,8 +498,7 @@ class SynthPeripheral(wiring.Component):
         cutoff: csr.Field(csr.action.R, unsigned(8))
 
     class Fx(csr.Register, access="w"):
-        """HPF position (0 bass boost, 1 flat, 2 240 Hz, 3 720 Hz), chorus (0 off, 1 I, 2 II, 3 I+II)."""
-        hpf:    csr.Field(csr.action.W, unsigned(2))
+        """Chorus (0 off, 1 I, 2 II, 3 I+II)."""
         chorus: csr.Field(csr.action.W, unsigned(2))
 
     class MidiWrite(csr.Register, access="w"):
@@ -544,7 +526,7 @@ class SynthPeripheral(wiring.Component):
         regs = csr.Builder(addr_width=8, data_width=8)
         voices_csr_end = 0x8+JunoSynth.N_VOICES*4
         self._drive         = regs.add("drive",         self.Drive(),         offset=0x0)
-        self._reso          = regs.add("reso",          self.Reso(),          offset=0x4)
+        # 0x4 was the ladder resonance (TQ-106)
         self._voices        = [regs.add(f"voices{i}",   self.Voice(),
                                offset=0x8+i*4) for i in range(JunoSynth.N_VOICES)]
         # +0x0 / +0x4 were the Diffuser matrix registers (Diffuser replaced by JunoFx)
@@ -595,8 +577,6 @@ class SynthPeripheral(wiring.Component):
             m.d.sync += self.synth.drive.eq(self._drive.f.value.w_data)
         with m.If(self._out_gain.f.value.w_stb):
             m.d.sync += self.synth.out_gain.eq(self._out_gain.f.value.w_data)
-        with m.If(self._reso.f.value.w_stb):
-            m.d.sync += self.synth.reso.eq(self._reso.f.value.w_data)
         with m.If(self._env_amt.f.value.w_stb):
             m.d.sync += self.synth.env_amt.as_value().eq(self._env_amt.f.value.w_data)
         for i, reg in enumerate(self._cutoff_base):
@@ -679,12 +659,9 @@ class SynthPeripheral(wiring.Component):
                 voice.f.cutoff.r_data.eq(self.synth.voice_cutoffs[i])
             ]
 
-        # HPF / chorus
+        # chorus
         with m.If(self._fx.element.w_stb):
-            m.d.sync += [
-                self.synth.hpf_mode.eq(self._fx.f.hpf.w_data),
-                self.synth.chorus_mode.eq(self._fx.f.chorus.w_data),
-            ]
+            m.d.sync += self.synth.chorus_mode.eq(self._fx.f.chorus.w_data)
 
         m.submodules.midi_ch_filt = midi_ch_filt = midi.MidiChannelFilter()
         wiring.connect(m, wiring.flipped(self.i_midi), midi_ch_filt.i)

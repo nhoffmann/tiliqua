@@ -209,12 +209,7 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
         app.synth.set_drive(pre);
         app.synth.set_out_gain(post);
 
-        // Map 0-1 UI range to 32768-8192 hardware range (inverted)
-        // Ladder resonance: knob -> KR-106-calibrated curve (gateware: k = 4.5 res)
-        let reso_smooth = app.reso_smoother.proc_u16(vcf::res_knob_to_reg(cvk(opts.vcf.reso.value, CvTarget::Reso)));
-        app.synth.set_reso(reso_smooth);
-
-        app.synth.set_fx(opts.vcf.hpf.value as u8, opts.effect.chorus.value as u8);
+        app.synth.set_fx(opts.effect.chorus.value as u8);
 
         // Exponential cutoff (normalized octaves, 32768 = 1.0 = 10 octaves).
         // Per voice: knob (Juno-106 slider curve) + keyboard tracking (relative to C4)
@@ -351,14 +346,12 @@ fn build_cc_mapper(opts: &Opts) -> MidiCcMapper {
     m.add(19, global_index(opts, &opts.dco.pw),          CcMapMode::Absolute);
     m.add(20, global_index(opts, &opts.dco.sub),         CcMapMode::Absolute);
     m.add(21, global_index(opts, &opts.dco.noise),       CcMapMode::Absolute);
-    m.add(23, global_index(opts, &opts.vcf.reso),        CcMapMode::Absolute);
     // VCF page (CC 23, 26-29)
     m.add(26, global_index(opts, &opts.vcf.cutoff),      CcMapMode::Absolute);
     m.add(27, global_index(opts, &opts.vcf.env_amt),     CcMapMode::Absolute);
     m.add(28, global_index(opts, &opts.vcf.env_pol),     CcMapMode::Absolute);
     m.add(29, global_index(opts, &opts.vcf.kbd_track),   CcMapMode::Absolute);
     m.add(34, global_index(opts, &opts.vcf.lfo),         CcMapMode::Absolute);
-    m.add(36, global_index(opts, &opts.vcf.hpf),         CcMapMode::Absolute);
     // ADSR page (CC 30-33)
     m.add(30, global_index(opts, &opts.adsr.attack),  CcMapMode::Absolute);
     m.add(31, global_index(opts, &opts.adsr.decay),   CcMapMode::Absolute);
@@ -381,7 +374,6 @@ struct App {
     synth: Synth,
     drive_smoother: OnePoleSmoother,
     out_gain_smoother: OnePoleSmoother,
-    reso_smoother: OnePoleSmoother,
     cutoff_smoother: OnePoleSmoother,
     // last mod wheel (CC1) value, 0..127
     mod_wheel: u8,
@@ -410,7 +402,6 @@ impl App {
     pub fn new(ui: Ui, mut synth: Synth) -> Self {
         let drive_smoother = OnePoleSmoother::new(0.05f32);
         let out_gain_smoother = OnePoleSmoother::new(0.05f32);
-        let reso_smoother = OnePoleSmoother::new(0.05f32);
         let cutoff_smoother = OnePoleSmoother::new(0.05f32);
         let cc_mapper = build_cc_mapper(&ui.opts);
         synth.usb_host_midi(1, 1);
@@ -420,7 +411,6 @@ impl App {
             synth,
             drive_smoother,
             out_gain_smoother,
-            reso_smoother,
             cutoff_smoother,
             mod_wheel: 0,
             last_lfo_knobs: None,

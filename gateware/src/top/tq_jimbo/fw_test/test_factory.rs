@@ -28,7 +28,6 @@ fn sliders_convert_one_by_one() {
     assert_eq!(o.dco.pw.value, ((102 * 32768 + 52) / 105) as u16, "PWM is byte / 105");
     assert_eq!(o.dco.noise.value, 0);
     assert_eq!(o.vcf.cutoff.value, k(35));
-    assert_eq!(o.vcf.reso.value, k(13));
     assert_eq!(o.vcf.env_amt.value, k(58));
     assert_eq!(o.vcf.lfo.value, 0);
     assert_eq!(o.vcf.kbd_track.value, k(86));
@@ -45,7 +44,6 @@ fn sliders_convert_one_by_one() {
     assert_eq!(o.dco.pwm_mode.value, PwmMode::Man);
     assert_eq!(o.vcf.env_pol.value, EnvPolarity::Pos);
     assert_eq!(o.adsr.vca_mode.value, VcaMode::Env);
-    assert_eq!(o.vcf.hpf.value, HpfMode::Flat);
     assert_eq!(o.lfo.mode.value, LfoMode::Auto);
 }
 
@@ -61,10 +59,9 @@ fn switch_bytes() {
         assert_eq!((o.dco.range.value, o.effect.chorus.value), (range, chorus));
         assert_eq!((o.dco.pulse.value, o.dco.saw.value), (Switch::On, Switch::Off));
     }
-    for (bits, hpf) in [(3, HpfMode::Boost), (2, HpfMode::Flat), (1, HpfMode::Hz240), (0, HpfMode::Hz720)] {
-        d[17] = (bits << 3) | 0x02 | 0x04;
+    for bits in [3, 2, 1, 0] {
+        d[17] = (bits << 3) | 0x02 | 0x04;      // HPF bits: ignored (no HPF)
         apply_j106(&mut o, &d);
-        assert_eq!(o.vcf.hpf.value, hpf);
         assert_eq!(o.vcf.env_pol.value, EnvPolarity::Neg);
         assert_eq!(o.adsr.vca_mode.value, VcaMode::Gate);
         assert_eq!(o.dco.pwm_mode.value, PwmMode::Lfo);
@@ -157,7 +154,6 @@ fn real_bank_matches_the_factory_lists() {
     assert_eq!(o.dco.range.value, DcoRange::Ft8);
     assert_eq!((o.dco.saw.value, o.dco.pulse.value), (Switch::On, Switch::Off));
     assert_eq!(o.adsr.vca_mode.value, VcaMode::Env);
-    assert_eq!(o.vcf.hpf.value, HpfMode::Flat);
     assert_eq!(o.lfo.mode.value, LfoMode::Auto);
     // A21 Piano 1: LFO mode manual, with a DCO LFO amount for the trigger
     apply_j106(&mut o, &b.j60(8).unwrap().data);

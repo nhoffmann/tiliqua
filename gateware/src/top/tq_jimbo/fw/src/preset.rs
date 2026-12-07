@@ -60,7 +60,7 @@ macro_rules! patch_layout {
         $m!(voice: VoiceOpts [assign, porta, detune, variance, bend, bend_vcf, wheel, wheel_vcf]);
         $m!(lfo: LfoOpts [rate, delay, mode]);
         $m!(dco: DcoOpts [range, lfo, pw, pwm_mode, pulse, saw, sub, noise]);
-        $m!(vcf: VcfOpts [hpf, cutoff, reso, env_pol, env_amt, lfo, kbd_track]);
+        $m!(vcf: VcfOpts [cutoff, env_pol, env_amt, lfo, kbd_track]);
         $m!(adsr: AdsrOpts [vca_mode, attack, decay, sustain, release]);
         $m!(effect: EffectOpts [chorus, level, drive]);
     };

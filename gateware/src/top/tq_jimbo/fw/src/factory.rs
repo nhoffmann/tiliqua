@@ -27,7 +27,7 @@
 #[allow(unused_imports)]  // no_std powf; std has its own on the host tests
 use micromath::F32Ext;
 
-use crate::options::{ChorusMode, DcoRange, EnvPolarity, HpfMode, LfoMode, Opts, PwmMode, Switch, VcaMode};
+use crate::options::{ChorusMode, DcoRange, EnvPolarity, LfoMode, Opts, PwmMode, Switch, VcaMode};
 use crate::preset;
 
 /// A factory patch (from the factory bank in flash, `bank.rs`).
@@ -70,7 +70,7 @@ pub fn apply_j106(o: &mut Opts, d: &[u8; 18]) {
     o.dco.pw.value = pw_knob(d[3]);
     o.dco.noise.value = knob(d[4]);
     o.vcf.cutoff.value = knob(d[5]);
-    o.vcf.reso.value = knob(d[6]);
+    // d[6] (VCF resonance): no internal filter in TQ-Jimbo
     o.vcf.env_amt.value = knob(d[7]);
     o.vcf.lfo.value = knob(d[8]);
     o.vcf.kbd_track.value = knob(d[9]);
@@ -95,12 +95,7 @@ pub fn apply_j106(o: &mut Opts, d: &[u8; 18]) {
     o.dco.pwm_mode.value = if sw2 & 0x01 != 0 { PwmMode::Man } else { PwmMode::Lfo };
     o.vcf.env_pol.value = if sw2 & 0x02 != 0 { EnvPolarity::Neg } else { EnvPolarity::Pos };
     o.adsr.vca_mode.value = if sw2 & 0x04 != 0 { VcaMode::Gate } else { VcaMode::Env };
-    o.vcf.hpf.value = match 3 - ((sw2 >> 3) & 0x03) {
-        0 => HpfMode::Boost,
-        1 => HpfMode::Flat,
-        2 => HpfMode::Hz240,
-        _ => HpfMode::Hz720,
-    };
+    // bits 3-4 (HPF): no internal HPF in TQ-Jimbo
     // bit 5: our extension, not in Juno-106 data (always 0 there): Juno-60 LFO
     // mode manual (set by gen_factory.py from the Juno-60 tape)
     o.lfo.mode.value = if sw2 & 0x20 != 0 { LfoMode::Manual } else { LfoMode::Auto };

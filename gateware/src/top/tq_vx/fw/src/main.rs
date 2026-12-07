@@ -100,7 +100,13 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
 
         let mut last_cc_index = None;
         for _ in 0..8 {
+            #[cfg(not(feature = "sim_stack"))]
             let midi_word = app.vx.midi_read();
+            #[cfg(feature = "sim_stack")]
+            let midi_word = match tiliqua_fw::sim_stack::midi_read(app.uptime_ms) {
+                0 => app.vx.midi_read(),
+                w => w,
+            };
             if midi_word == 0 {
                 break;
             }
@@ -210,7 +216,10 @@ impl App {
     }
 }
 
+#[cfg(not(feature = "sim_stack"))]
 type FlashT = SPIFlash0;
+#[cfg(feature = "sim_stack")]
+type FlashT = tiliqua_fw::sim_stack::PsramFlash;
 type FlashPart = BlockingPartition<'static, NoopRawMutex, FlashT>;
 
 // Long-lived objects live in statics instead of `main`'s stack frame (block RAM
@@ -345,8 +354,16 @@ fn main() -> ! {
     let mut pmod = EurorackPmod0::new(peripherals.PMOD0_PERIPH);
     calibration::CalibrationConstants::load_or_default(&mut i2c1, &mut pmod);
 
-    let flash = FLASH.init(FlashMutex::new(RefCell::new(spiflash)));
-    let window = bootinfo.manifest.get_option_storage_window();
+    #[cfg(not(feature = "sim_stack"))]
+    let (flash, window) = (FLASH.init(FlashMutex::new(RefCell::new(spiflash))),
+                           bootinfo.manifest.get_option_storage_window());
+    // Simulation: option storage in PSRAM (sim_stack.rs)
+    #[cfg(feature = "sim_stack")]
+    let (flash, window) = {
+        let _ = spiflash;
+        (FLASH.init(FlashMutex::new(RefCell::new(tiliqua_fw::sim_stack::PsramFlash::new()))),
+         Some(tiliqua_fw::sim_stack::WINDOW))
+    };
 
     //
     // No USB MIDI host (removed for FPGA space): keep the TUSB322 CC controller
@@ -367,6 +384,10 @@ fn main() -> ! {
     // Options: defaults, then the system save, then the edit buffer.
     let opts = init_view();
     let default_hash = preset::sound_hash(opts);
+    #[cfg(feature = "sim_stack")]
+    if tiliqua_fw::sim_stack::MIDI_LOG {
+        opts.misc.serial_debug.value = UsbMidiSerialDebug::On;
+    }
     // Option storage window: upstream system options first, presets behind (preset.rs)
     let (system_window, preset_window) = preset::split_window(window);
     let flash_persist_opt = init_flash_persist(flash, system_window, opts);
@@ -409,6 +430,26 @@ fn main() -> ! {
                  now)
             });
 
+            #[cfg(feature = "sim_stack")]
+            let (preset_write, preset_init, save_opts, wipe_opts) = {
+                use tiliqua_fw::sim_stack::Event;
+                let mut v = (preset_write, preset_init, save_opts, wipe_opts);
+                match tiliqua_fw::sim_stack::event(now) {
+                    Some(Event::Write) => v.0 = true,
+                    Some(Event::Init) => v.1 = true,
+                    Some(Event::SaveOpts) => v.2 = true,
+                    Some(Event::WipeOpts) => v.3 = true,
+                    Some(Event::Slot(slot)) => {
+                        critical_section::with(|cs| {
+                            preset::set_location(&mut app.borrow_ref_mut(cs).ui.opts, slot);
+                        });
+                        preset::set_location(&mut *opts, slot);
+                    }
+                    None => {}
+                }
+                v
+            };
+
             // MIDI dump (MISC serial-debug), queued by the tick ISR
             let midi_words = critical_section::with(|cs| {
                 core::mem::take(&mut app.borrow_ref_mut(cs).midi_log)
@@ -444,6 +485,8 @@ fn main() -> ! {
 
             let sel = preset::selected_slot(opts);
             let on_preset_page = opts.tracker.page.value == Page::Preset;
+            #[cfg(feature = "sim_stack")]
+            let on_preset_page = { let _ = on_preset_page; true };  // pages step on their own
             match preset_ctl.step(now, sel, on_preset_page, preset_write, preset_init, program_change) {
                 Action::Load(slot) => {
                     load_sound(app, opts, &mut preset_ctl, preset_store, rec, Some(slot));
@@ -486,12 +529,17 @@ fn main() -> ! {
                     }
                 }
                 preset_ctl.autosaved(sound_hash);   // also on failure: no retry storm
+                #[cfg(feature = "sim_stack")]
+                info!("sim_stack: t={}ms autosave", now);
             }
 
             #[cfg(feature = "stack_watch")]
             {
                 tiliqua_fw::stack_watch::scan();
+                #[cfg(not(feature = "sim_stack"))]
                 tiliqua_fw::stack_watch::report(now, 10_000);
+                #[cfg(feature = "sim_stack")]
+                tiliqua_fw::stack_watch::report(now, 100);
             }
 
             let on_help_page = opts.tracker.page.value == Page::Help;

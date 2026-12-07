@@ -14,9 +14,10 @@ Usage (from ``gateware/``, takes a few minutes; Verilator build ~2 min, ~1 frame
     pdm run python -m top.tq_vx.sim_ui [--out build/vx_ui] [--modeline 1280x720p60] [--full]
 
 Stack high-water measurement: ``--features sim_pages,stack_watch`` (prints the
-firmware log)::
+firmware log); ``--features sim_stack`` also runs the preset flash paths
+(PSRAM-backed option storage, scripted MIDI / preset events, ``sim_stack.rs``)::
 
-    pdm run python -m top.tq_vx.sim_ui --features sim_pages,stack_watch --out build/vx_stack
+    pdm run python -m top.tq_vx.sim_ui --features sim_stack --out build/vx_stack
 
 Upstream ``tiliqua.build.sim`` is used unchanged; this script only wraps its
 subprocess calls at runtime:
@@ -27,7 +28,7 @@ subprocess calls at runtime:
   ``sim_pages`` firmware (``firmware_sim.bin``, built next to ``firmware.bin``).
 - the simulator binary: not run by ``sim.py``; started here under a pty
   (line-buffered UART log), stopped after the last page. The upstream harness
-  ends after 5 s simulated time (``sim_time``), so boot + 10 pages x 400 ms fit.
+  ends after 5 s simulated time (``sim_time``), so boot + 11 of the 12 pages (MISC not reached) x 400 ms fit.
 """
 
 import argparse

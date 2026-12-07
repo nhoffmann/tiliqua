@@ -19,4 +19,7 @@ pub mod vx;
 #[cfg(feature = "stack_watch")]
 pub mod stack_watch;
 
+#[cfg(feature = "sim_stack")]
+pub mod sim_stack;
+
 pub use vx::Vx;

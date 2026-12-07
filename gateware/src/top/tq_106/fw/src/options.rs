@@ -247,7 +247,8 @@ int_params!(ResoParams<u16>       { step: 2048, min: 0, max: 32768, format: IntF
 // ADSR times: knob = Juno-106 slider / 127 (fw env.rs maps it to KR-106-measured times)
 int_params!(AdsrTimeParams<u16>  { step: 1024, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
 int_params!(AdsrLevelParams<u16> { step: 1024, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
-int_params!(ScrollParams<u8>      { step: 1, min: 0, max: 125 });
+// help text ~160 lines, 28 visible (upstream draw_help)
+int_params!(ScrollParams<u8>      { step: 1, min: 0, max: 140 });
 
 button_params!(OneShotButtonParams { mode: ButtonMode::OneShot });
 

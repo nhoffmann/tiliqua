@@ -470,7 +470,14 @@ where D: DrawTarget<Color = HI8> {
                 Line::new(Point::new(tx, mid + 8), Point::new(tx, mid + 8 + h))
                     .into_styled(stroke(hue, 4)).draw(d)?;
             }
-            let p = opt.percent();
+            // bipolar amounts (-1..1) from the value text: the upstream
+            // IntOption::percent() overflows for i16 -16384..16384 (MAX - MIN wraps),
+            // which drew amount 0.00 at the left end instead of the centre
+            let p = if bipolar {
+                (opt.value().as_str().trim().parse::<f32>().unwrap_or(0.0) + 1.0) / 2.0
+            } else {
+                opt.percent()
+            };
             let p = if p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p };
             let px = x + (p * ww as f32) as i32;
             Rectangle::new(Point::new(px - 5, mid - 9), Size::new(11, 19))

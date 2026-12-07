@@ -29,7 +29,13 @@ plus ``--tail`` is simulated. Speed: roughly 60x slower than real time after a
 ``--features sim_pages`` builds the firmware that redraws the menu all the time
 (next page every 400 ms): with ``--modeline 1280x720p60`` (the real video mode)
 this is the PSRAM-contention scene for the delay (phase 4 step 7, PSRAM
-bandwidth under menu activity). Compare its out3 against the idle-menu run.
+bandwidth under menu activity).
+
+Stalls: the harness models the codec's ADC / DAC FIFOs (depth 4) and prints
+the input frames dropped, the output underruns (sample repeated, as on the
+module), the longest wait of an input frame and the smallest margin between an
+output and the codec frame that takes it (a frame is 20.83 us). "no stalls"
+with a healthy margin is the pass criterion.
 """
 
 import argparse
@@ -92,6 +98,12 @@ def run(out_wav, duration_ms, wav_in=None, midi=None, cv=None, binary=BINARY,
     if res.returncode != 0 or not os.path.exists(out_wav):
         raise RuntimeError(f"sim_twin: harness failed ({res.returncode}):\n" + text[-2000:])
     print(f"sim_twin: {out_wav} ({duration_ms:.0f} ms simulated in {time.time() - t0:.0f} s)")
+    if quiet:
+        # codec FIFO model: stall counters and margins (sim_vx.cpp)
+        for line in text.splitlines():
+            if line.startswith("sim_vx: ") and any(k in line for k in
+                    ("codec frames", "WARNING", "no stalls")):
+                print(line)
     return text
 
 

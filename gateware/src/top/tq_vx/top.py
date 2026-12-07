@@ -218,6 +218,10 @@ class VxSoc(TiliquaSoc):
         # in0, CV on in1..in3), clocked by the codec's own ADC sample strobe.
         self.sim_audio_in   = Signal(64)    # 4 x ASQ, channel 0 in the low bits
         self.sim_adc_stb    = Signal()      # one input frame taken (harness: next frame)
+        # Simulation only: codec frame event (audio domain, one cycle per frame:
+        # the ADC FIFO write and DAC FIFO read happen here). The harness models
+        # both FIFOs from it to count stalls (dropped / late samples).
+        self.sim_codec_frm  = Signal()
 
         # now we can freeze the memory map
         self.finalize_csr_bridge()
@@ -285,6 +289,8 @@ class VxSoc(TiliquaSoc):
                 pmod0.o_cal.ready.eq(core.i.ready),
                 core.i.payload.as_value().eq(self.sim_audio_in),
                 self.sim_adc_stb.eq(pmod0.o_cal.valid & core.i.ready),
+                self.sim_codec_frm.eq(pmod0.i2stdm.strobe &
+                                      (pmod0.i2stdm.channel == pmod0.i2stdm.N_CHANNELS - 1)),
             ]
         wiring.connect(m, core.o, pmod0.i_cal)
 
@@ -330,6 +336,7 @@ def vx_sim_ports(fragment):
         "audio_o":   (fragment.sim_audio,     None),
         "audio_in":  (fragment.sim_audio_in,  None),
         "adc_stb":   (fragment.sim_adc_stb,   None),
+        "codec_frm": (fragment.sim_codec_frm, None),
     })
     return ports
 

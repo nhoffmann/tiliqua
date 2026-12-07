@@ -11,10 +11,26 @@
 //  - Audio out: records the core's output stream at the `audio_o` tap (exact
 //    samples handed to the codec, out0..out3) into a 16-bit 4-channel WAV
 //    (out3 = main out).
+//  - Codec FIFO model and stall counters (`codec_frm` tap = the codec's frame
+//    event in the audio domain, where the real ADC FIFO is written and the DAC
+//    FIFO read; EurorackPmod, depth 4). The harness keeps its own copy of both
+//    FIFOs, as block_harness.cpp does:
+//      ADC: each codec frame pushes the next input frame index (dropped when
+//        the model holds 4 = the core fell behind); the core's input payload is
+//        the frame at the model's head, popped when the core takes it.
+//      DAC: each core output is pushed; each codec frame pops one and records
+//        it. Empty = underrun: the codec repeats its last sample, recorded as
+//        a repeat (as on hardware).
+//    So a stall changes the WAV the way it would on the module, and is
+//    reported: dropped input frames, DAC underruns, the longest wait of an
+//    input frame in the ADC FIFO and the smallest margin between an output
+//    and the codec frame that takes it. The model ignores the AsyncFIFO
+//    pointer synchronisers (a few clock cycles), so margins < ~0.3 us are
+//    marginal on hardware too.
 //
-// Alignment: input frame 0 is presented at the start mark; output recording
-// starts with the first output after input frame 0 was taken. A block without
-// added delay therefore gives out[k] for in[k].
+// Alignment: input frame 0 is the first codec frame after the start mark;
+// output recording starts with the first output after input frame 0 was
+// taken. A block without added delay therefore gives out[k] for in[k].
 //
 // Environment (all optional; without them it behaves like sim_soc.cpp, 5 s):
 //   VX_MIDI        text file, one event per line: `<ms> <byte> [<byte> ...]`
@@ -36,6 +52,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <string>
 #include <vector>
 #include <fstream>
@@ -248,10 +265,23 @@ int main(int argc, char** argv) {
     int tx_bit = 0;
     uint32_t tx_cycles = 0;
     std::vector<int16_t> rec;       // out0..out3 interleaved
-    bool armed = false;             // input frame 0 presented
-    bool rec_on = false;            // input frame 0 taken: record outputs
-    bool prev_adc = false;
-    long in_idx = -1;
+    bool rec_on = false;            // input frame 0 taken: outputs from here are recorded
+
+    // codec FIFO models (see header)
+    static const size_t FIFO_DEPTH = 4;
+    struct InEntry { long idx; uint64_t t_ps; };            // input frame, codec write time
+    struct OutEntry { uint64_t frame; uint64_t t_ps; bool rec; };
+    std::deque<InEntry> adc_q;
+    std::deque<OutEntry> dac_q;
+    long next_in = -1;              // index pushed by the next codec frame (-1: before start)
+    bool prev_adc = false, prev_out = false;
+    uint64_t prev_out_frame = 0;
+    uint64_t last_out = 0;          // the codec's held DAC frame
+    bool rec_started = false;       // first recorded frame popped by the codec
+    // stall counters (from the start mark on)
+    long n_codec = 0, n_taken = 0, adc_drops = 0, dac_underruns = 0, desync = 0, dac_full = 0;
+    long first_drop = -1, first_underrun = -1;
+    double max_wait_us = 0, min_slack_us = 1e9;
 
     const uint64_t t0_ps = contextp->time();
     uint64_t k_sync = 1, k_dvi = 1, k_audio = 1;
@@ -317,29 +347,72 @@ int main(int argc, char** argv) {
                     if (++byte_idx >= midi[ev_idx].bytes.size()) { byte_idx = 0; ev_idx++; }
                 }
 
-                // input frames: frame 0 at the start mark, then the next frame
-                // after each one the core took (adc_stb seen high at the
-                // previous edge = transferred on this one)
-                if (started && !armed && timestamp_ns >= t_start_ns) {
-                    armed = true;
-                    in_idx = 0;
-                    top->audio_in = in_frame(0);
-                } else if (armed && prev_adc) {
-                    rec_on = true;
-                    top->audio_in = in_frame(++in_idx);
-                }
-                prev_adc = top->adc_stb;
+                if (started && next_in < 0 && timestamp_ns >= t_start_ns) next_in = 0;
 
-                // recorder: out0..out3 at the core output tap
-                if (rec_on && top->audio_stb) {
-                    uint64_t a = top->audio_o;
-                    for (int l = 0; l < 4; l++) rec.push_back((int16_t)((a >> (16 * l)) & 0xFFFF));
+                // strobes seen high at the previous edge = transferred on this one.
+                // Output first: an output transferred on the same edge as input
+                // frame 0 belongs to an earlier frame.
+                if (prev_out) {
+                    if (dac_q.size() >= FIFO_DEPTH) {
+                        if (rec_on) dac_full++;     // can't happen: o.ready = not full
+                    } else {
+                        dac_q.push_back({prev_out_frame, next, rec_on});
+                    }
                 }
+                if (prev_adc) {
+                    if (adc_q.empty()) {
+                        if (next_in > 0) desync++;
+                    } else {
+                        const InEntry e = adc_q.front();
+                        adc_q.pop_front();
+                        if (e.idx >= 0) {
+                            n_taken++;
+                            max_wait_us = std::max(max_wait_us, (next - e.t_ps) / 1e6);
+                            if (e.idx == 0) rec_on = true;
+                        }
+                    }
+                }
+                // input payload: the model FIFO's head (an empty FIFO keeps the last)
+                if (!adc_q.empty()) top->audio_in = in_frame(adc_q.front().idx);
+                prev_adc = top->adc_stb;
+                prev_out = top->audio_stb;
+                prev_out_frame = top->audio_o;
             }
         }
 
         if (next == e_audio) {
             k_audio++;
+            // codec frame event: codec_frm high in the audio cycle ending at this
+            // rising edge (DAC FIFO read now, ADC FIFO write one cycle later)
+            if (!top->clk_audio && top->codec_frm) {
+                const bool counting = next_in >= 0;
+                // DAC side: the codec takes one output frame
+                if (!dac_q.empty()) {
+                    const OutEntry o = dac_q.front();
+                    dac_q.pop_front();
+                    last_out = o.frame;
+                    if (o.rec) {
+                        rec_started = true;
+                        min_slack_us = std::min(min_slack_us, (next - o.t_ps) / 1e6);
+                    }
+                    if (o.rec || rec_started)
+                        for (int l = 0; l < 4; l++) rec.push_back((int16_t)((last_out >> (16 * l)) & 0xFFFF));
+                } else if (rec_started) {
+                    dac_underruns++;
+                    if (first_underrun < 0) first_underrun = (long)(rec.size() / 4);
+                    for (int l = 0; l < 4; l++) rec.push_back((int16_t)((last_out >> (16 * l)) & 0xFFFF));
+                }
+                // ADC side: next input frame into the FIFO (dropped when full)
+                if (counting) n_codec++;
+                if (adc_q.size() < FIFO_DEPTH) {
+                    adc_q.push_back({next_in, next});
+                    if (adc_q.size() == 1) top->audio_in = in_frame(next_in);
+                } else if (counting) {
+                    adc_drops++;
+                    if (first_drop < 0) first_drop = next_in;
+                }
+                if (counting) next_in++;
+            }
             top->clk_audio = !top->clk_audio;
         }
 
@@ -353,6 +426,23 @@ int main(int argc, char** argv) {
     if (ev_idx < midi.size()) {
         printf("sim_vx: WARNING %zu MIDI events not sent (duration too short)\n",
                midi.size() - ev_idx);
+    }
+    if (scripted) {
+        printf("sim_vx: codec frames %ld, input frames taken %ld, max input wait %.2f us, "
+               "min output margin %.2f us (frame %.2f us)\n",
+               n_codec, n_taken, max_wait_us, rec_started ? min_slack_us : 0.0, 1e6 / 48000.0);
+        if (adc_drops)
+            printf("sim_vx: WARNING %ld input frames dropped (ADC FIFO full), first: input frame %ld\n",
+                   adc_drops, first_drop);
+        if (dac_underruns)
+            printf("sim_vx: WARNING %ld output underruns (DAC FIFO empty, sample repeated), first at output %ld\n",
+                   dac_underruns, first_underrun);
+        if (desync || dac_full)
+            printf("sim_vx: WARNING FIFO model out of step with the gateware "
+                   "(%ld takes from an empty ADC model, %ld pushes into a full DAC model)\n",
+                   desync, dac_full);
+        if (!adc_drops && !dac_underruns && !desync && !dac_full)
+            printf("sim_vx: no stalls\n");
     }
     if (audio_path) write_wav(audio_path, rec, 48000);
     return 0;

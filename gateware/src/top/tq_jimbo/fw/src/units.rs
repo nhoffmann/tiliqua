@@ -167,24 +167,11 @@ fn percent(t: &mut Text, p: f32) {
     let _ = write!(t, "{:.0} %", p * 100.0);
 }
 
-/// log10 for the dB display. Own series: micromath 2.1.0's `ln` / `log10` are off
-/// by up to 0.12 / 0.05 below 1.0 (fixed in 2.2.0). x = m * 2^e, m in [1, 2);
-/// ln m = 2 atanh((m - 1) / (m + 1)), |s| <= 1/3, error < 1e-6.
-fn log10(x: f32) -> f32 {
-    let bits = x.to_bits();
-    let e = ((bits >> 23) & 0xFF) as i32 - 127;
-    let m = f32::from_bits((bits & 0x007F_FFFF) | 0x3F80_0000);
-    let s = (m - 1.0) / (m + 1.0);
-    let s2 = s * s;
-    let ln_m = 2.0 * s * (1.0 + s2 * (1.0 / 3.0 + s2 * (1.0 / 5.0 + s2 * (1.0 / 7.0 + s2 / 9.0))));
-    (e as f32 * core::f32::consts::LN_2 + ln_m) / core::f32::consts::LN_10
-}
-
 fn db(t: &mut Text, gain: f32) {
     if gain <= 0.0 {
         let _ = t.push_str("off");
     } else {
-        signed(t, 20.0 * log10(gain), 1, "dB");
+        signed(t, 20.0 * micromath::F32Ext::log10(gain), 1, "dB");
     }
 }
 

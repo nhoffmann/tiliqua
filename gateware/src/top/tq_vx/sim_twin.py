@@ -25,6 +25,11 @@ Usage (from ``gateware/``)::
 300 ms, so the options are applied first). Without ``--duration`` the WAV length
 plus ``--tail`` is simulated. Speed: roughly 60x slower than real time after a
 ~2 min Verilator build (``--reuse`` skips the build).
+
+``--features sim_pages`` builds the firmware that redraws the menu all the time
+(next page every 400 ms): with ``--modeline 1280x720p60`` (the real video mode)
+this is the PSRAM-contention scene for the delay (phase 4 step 7, PSRAM
+bandwidth under menu activity). Compare its out3 against the idle-menu run.
 """
 
 import argparse
@@ -38,9 +43,9 @@ BINARY = os.path.join(GATEWARE, "build", "obj_dir", "Vtiliqua_soc")
 MODELINE = "640x480p59.94"     # smallest standard mode: fewest DVI clock edges to simulate
 
 
-def build(modeline=MODELINE):
+def build(modeline=MODELINE, features=None):
     from top.tq_vx.sim_ui import build_sim
-    return build_sim(modeline, None)
+    return build_sim(modeline, features)
 
 
 def write_events(path, events):
@@ -101,12 +106,16 @@ def main():
     ap.add_argument("--latency", action="store_true", help="print in0 -> outN onset delay (samples)")
     ap.add_argument("--reuse", action="store_true", help="reuse the built simulator")
     ap.add_argument("--log", action="store_true", help="print the firmware log")
+    ap.add_argument("--modeline", default=MODELINE,
+                    help=f"video mode simulated (default {MODELINE}; the module runs 1280x720p60)")
+    ap.add_argument("--features", help="firmware features, e.g. sim_pages (menu redrawn all the time)")
     args = ap.parse_args()
     if args.duration is None:
         if not args.wav_in:
             ap.error("--duration is needed without --wav-in")
         args.duration = wav_ms(args.wav_in) + args.tail
-    binary = BINARY if (args.reuse and os.path.exists(BINARY)) else build()
+    binary = (BINARY if (args.reuse and os.path.exists(BINARY))
+              else build(args.modeline, args.features))
     run(args.out, args.duration, wav_in=args.wav_in, midi=args.midi,
         cv=",".join(args.cv) if args.cv else None, binary=binary, quiet=not args.log)
     if args.latency and args.wav_in:

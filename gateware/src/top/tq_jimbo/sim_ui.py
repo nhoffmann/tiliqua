@@ -46,7 +46,7 @@ FW = os.path.join(JUNO, "fw")
 
 LAST_PAGE = "MISC"          # page names as logged by the firmware
 FRAMES_LAST_PAGE = 24      # frames to wait on the last page before stopping
-TIMEOUT_S = 1800
+TIMEOUT_S = int(os.environ.get("SIM_UI_TIMEOUT_S", "1800"))   # wall clock; raise on a loaded machine
 
 # Menu crop: the menu is a small block on an otherwise black frame. The previous
 # page is still fading out when a page is captured (400 ms per page); its pixels

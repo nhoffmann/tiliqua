@@ -9,14 +9,14 @@ TQ-Jimbo: personal TQ-106 variant (no internal VCF / HPF; external filter). Copi
 
               Audio / CV
            ┌────┐
-           │in0 │◄─ CV (CV page; default pitch 1V/oct)
+           │in0 │◄─ CV (CV page; default pitch 1V/oct) / filter return (`loop`)
            │in1 │◄─ CV (CV page; default filter cutoff 1V/oct)
            │in2 │◄─ CV (CV page; default off)
            │in3 │◄─ CV (CV page; default off)
            └────┘
            ┌────┐
-           │out0│─► CV out (CV page: LFO / env / gate / pitch)
-           │out1│─► CV out (CV page: LFO / env / gate / pitch)
+           │out0│─► CV out (CV page; default filter CV) / dry send (`loop`)
+           │out1│─► CV out (CV page; default LFO)
            │out2│─► audio out (L)
            │out3│─► audio out (R)
            └────┘
@@ -30,8 +30,13 @@ supported, selected on the MISC page).
       envelope (filter and VCA).
 
     - No internal filter: the output goes to an external filter (Shakmat Dual
-      Dagger). The envelope drives a per-voice VCA. The VCF page settings are
-      not applied yet (they become the filter CV output).
+      Dagger). The envelope drives a per-voice VCA. The filter is paraphonic:
+      one filter envelope (FENV page, retrig or legato) and one filter CV (FCV
+      page: offset + env + LFO + kbd tracking + bend / wheel + CV in), on a CV
+      output (source `fcv`, default out0), scaled by `scale` (V/oct, CV page).
+
+    - Routing (CV page `route`): `direct` = chorus -> out2 / out3 -> filter;
+      `loop` = insert loop: dry mono mix on out0 -> filter -> in0 -> chorus.
 
     - Oscillator: Juno DCO per voice (curved saw, pulse with width, sub-oscillator
       one octave down, shared noise), band-limited (PolyBLEP), mixed with the
@@ -73,8 +78,8 @@ then the output stage (level, optional drive into a soft limiter).
                                   └────────┴──────► out3 (R)
 
 CV outputs out0 / out1 (CV page): LFO (+-5 V), envelope of the last-played voice
-(0..8 V), its gate (0 / 5 V) or its note as 1V/oct pitch (C4 = 0 V). MIDI clock
-is not used.
+(0..8 V), its gate (0 / 5 V), its note as 1V/oct pitch (C4 = 0 V), the filter CV
+(`fcv`, +-8 V) or the filter envelope (`fenv`, 0..8 V). MIDI clock is not used.
 
 The following options are tweakable in the menu. Note that the USB/TRS MIDI
 can also be used to control most of these through CCs as follows:
@@ -121,11 +126,17 @@ can also be used to control most of these through CCs as follows:
         DCO     sub           20  sub-oscillator level
         DCO     noise         21  noise level
 
-        VCF     cutoff        26  filter cutoff (exponential)
-        VCF     env-amt       27  envelope -> cutoff amount
-        VCF     env-pol       28  envelope polarity (+/-)
-        VCF     kbd-track     29  keyboard tracking (0 = off, 1 = 100 %)
-        VCF     lfo           34  LFO -> cutoff
+        FCV     cutoff        26  filter CV offset (0.5 = 0 V, +-5 octaves)
+        FCV     env-amt       27  filter envelope -> filter CV amount
+        FCV     env-pol       28  envelope polarity (+/-)
+        FCV     kbd-track     29  keyboard tracking, last note (1 = 100 %)
+        FCV     lfo           34  LFO -> filter CV
+        FCV     trig          47  filter envelope: retrig (every note) / legato
+
+        FENV    attack        48  filter envelope attack
+        FENV    decay         49  filter envelope decay
+        FENV    sustain       50  filter envelope sustain
+        FENV    release       51  filter envelope release
 
         ENV     vca-mode      35  VCA follows envelope or gate
         ENV     attack        30  envelope attack (VCF + VCA)
@@ -185,6 +196,7 @@ from jimbo_core import JunoCore
 from juno_tracker import JunoVoiceState, JunoVoiceTracker
 from juno_output import knee
 from juno_cv import JunoCvRouter, JunoCvOut
+from jimbo_fcv import FilterCv, FilterEnv, GAIN_1V_OCT
 from ladder_model import VELOCITY_RAW
 
 class JunoSynth(wiring.Component):
@@ -198,7 +210,7 @@ class JunoSynth(wiring.Component):
 
     drive: In(unsigned(16))       # output pre-gain (level x drive, juno_output)
     out_gain: In(unsigned(16), init=65535)   # output post-gain UQ(0,16) (drive compensation)
-    env_amt: In(ASQ)              # unused until the filter CV (step 3)
+    env_amt: In(ASQ)              # filter envelope -> filter CV amount (bipolar)
     attack_rate: In(unsigned(32))
     decay_rate: In(unsigned(17))
     sustain_level: In(MultiADSR.EnvUQ)
@@ -242,9 +254,18 @@ class JunoSynth(wiring.Component):
     # Jack detection (directly from pmod hardware)
     jack: In(unsigned(8))
 
-    # Per-voice cutoff base (firmware: knob + keyboard tracking + bend / mod wheel);
-    # unused until the filter CV (step 3)
-    voice_cutoff_base: In(ASQ).array(N_VOICES)
+    # Filter CV (jimbo_fcv): base = cutoff knob + kbd tracking + bend / wheel
+    # (firmware, normalized octaves), volts per unit (Q2.14), filter envelope,
+    # trigger mode; routing B (insert loop); last played note (kbd tracking)
+    fcv_base: In(signed(16))
+    fcv_gain: In(signed(16), init=GAIN_1V_OCT)
+    fenv_attack: In(unsigned(32))
+    fenv_decay: In(unsigned(17))
+    fenv_sustain: In(MultiADSR.EnvUQ)
+    fenv_release: In(unsigned(17))
+    fenv_legato: In(1)
+    route_b: In(1)
+    fcv_note: Out(unsigned(8))
 
     voice_states: Out(JunoVoiceState).array(N_VOICES)
     voice_cutoffs: Out(unsigned(8)).array(N_VOICES)
@@ -307,6 +328,48 @@ class JunoSynth(wiring.Component):
             cv_out.note.eq(Array(voice_tracker.o[n].note for n in range(n_voices))[last_voice]),
             voice_block.env_tap_voice.eq(last_voice),
         ]
+
+        # Filter envelope (one per synth, one sample per audio frame) and filter CV
+        m.submodules.fenv = fenv = FilterEnv(n_voices)
+        m.submodules.fcv = fcv = FilterCv()
+        m.d.comb += [
+            fenv.tick.eq(voice_block.o.valid & voice_block.o.ready),
+            fenv.legato.eq(self.fenv_legato),
+            fenv.attack_rate.eq(self.fenv_attack),
+            fenv.decay_rate.eq(self.fenv_decay),
+            fenv.sustain_level.eq(self.fenv_sustain),
+            fenv.release_rate.eq(self.fenv_release),
+            fcv.base.eq(self.fcv_base),
+            fcv.env.eq(fenv.env),
+            fcv.env_amt.eq(self.env_amt.as_value()),
+            fcv.lfo.eq(voice_block.cutoff_mod),
+            fcv.cv_in.eq(cv_router.cutoff.as_value()),
+            fcv.gain.eq(self.fcv_gain),
+        ]
+        for n in range(n_voices):
+            m.d.comb += fenv.voice_gates[n].eq(voice_tracker.o[n].gate)
+        m.d.sync += self.fcv_note.eq(Array(voice_tracker.o[n].note for n in range(n_voices))[last_voice])
+
+        # Routing B (insert loop): dry mono sum out on out0, in0 back into the chorus
+        m.d.comb += [
+            voice_block.route_b.eq(self.route_b),
+            voice_block.ret.eq(cv[0]),
+        ]
+
+        # out0 / out1 sources beyond JunoCvOut's: 5 = filter CV, 6 = filter envelope
+        # (0..8 V); out0 carries the send in routing B
+        cv_outs = []
+        for ch, src, base in ((0, self.cv_out0_src, cv_out.out0), (1, self.cv_out1_src, cv_out.out1)):
+            v = Signal(ASQ, name=f"cv_out{ch}")
+            with m.If((ch == 0) & self.route_b):
+                m.d.comb += v.eq(voice_block.send)
+            with m.Elif(src == 5):
+                m.d.comb += v.eq(fcv.out)
+            with m.Elif(src == 6):
+                m.d.comb += v.as_value().eq(fenv.env >> 1)
+            with m.Else():
+                m.d.comb += v.eq(base)
+            cv_outs.append(v)
 
         # output pre-gain (level x drive, juno_output), SQ(3,15)
         SQDrive = dsp.mac.SQNative  # SQ(3, 15)
@@ -409,7 +472,7 @@ class JunoSynth(wiring.Component):
         m.submodules.merge4 = merge4 = dsp.Merge(
                 n_channels=4, sink=wiring.flipped(self.o))
         # out0 / out1: CV outputs (always valid, latest value)
-        for ch, v in ((0, cv_out.out0), (1, cv_out.out1)):
+        for ch, v in ((0, cv_outs[0]), (1, cv_outs[1])):
             cv_stream = stream.Signature(ASQ, always_valid=True).create()
             wiring.connect(m, cv_stream, merge4.i[ch])
             m.d.comb += cv_stream.payload.eq(v)
@@ -490,8 +553,15 @@ class SynthPeripheral(wiring.Component):
     class EnvAmt(csr.Register, access="w"):
         value: csr.Field(csr.action.W, signed(16))
 
-    class CutoffBase(csr.Register, access="w"):
+    class S16(csr.Register, access="w"):
         value: csr.Field(csr.action.W, signed(16))
+
+    class FcvCfg(csr.Register, access="w"):
+        legato:  csr.Field(csr.action.W, unsigned(1))   # filter env trigger: 0 retrig, 1 legato
+        route_b: csr.Field(csr.action.W, unsigned(1))   # 0 chorus -> out2/3 (A), 1 insert loop (B)
+
+    class FcvNote(csr.Register, access="r"):
+        note: csr.Field(csr.action.R, unsigned(8))
 
     class Voice(csr.Register, access="r"):
         note:   csr.Field(csr.action.R, unsigned(8))
@@ -546,8 +616,13 @@ class SynthPeripheral(wiring.Component):
         self._mix_levels    = regs.add("mix_levels",    self.MixLevels(),     offset=voices_csr_end + 0x34)
         self._midi_ch_filt  = regs.add("midi_ch_filter",self.MidiChannelFilter(), offset=voices_csr_end + 0x38)
         self._env_amt       = regs.add("env_amt",       self.EnvAmt(),        offset=voices_csr_end + 0x3C)
-        self._cutoff_base   = [regs.add(f"cutoff_base{i}", self.CutoffBase(),
-                               offset=voices_csr_end + 0x40 + i*4) for i in range(JunoSynth.N_VOICES)]
+        # 0x40..0x57 were the per-voice cutoff bases (TQ-106)
+        self._fcv_base      = regs.add("fcv_base",      self.S16(),           offset=voices_csr_end + 0x40)
+        self._fcv_gain      = regs.add("fcv_gain",      self.S16(),           offset=voices_csr_end + 0x44)
+        self._fenv_attack   = regs.add("fenv_attack",   self.AttackRate(),    offset=voices_csr_end + 0x48)
+        self._fenv_decay    = regs.add("fenv_decay",    self.DecayRate(),     offset=voices_csr_end + 0x4C)
+        self._fenv_sustain  = regs.add("fenv_sustain",  self.SustainLevel(),  offset=voices_csr_end + 0x50)
+        self._fenv_release  = regs.add("fenv_release",  self.ReleaseRate(),   offset=voices_csr_end + 0x54)
         self._lfo_rate      = regs.add("lfo_rate",      self.LfoRate(),       offset=voices_csr_end + 0x58)
         self._lfo_delay     = regs.add("lfo_delay",     self.LfoDelay(),      offset=voices_csr_end + 0x5C)
         self._lfo_depths    = regs.add("lfo_depths",    self.LfoDepths(),     offset=voices_csr_end + 0x60)
@@ -557,6 +632,8 @@ class SynthPeripheral(wiring.Component):
         self._bend          = regs.add("bend",          self.Bend(),          offset=voices_csr_end + 0x70)
         self._cv_route      = regs.add("cv_route",      self.CvRoute(),       offset=voices_csr_end + 0x74)
         self._cv_amt        = regs.add("cv_amt",        self.CvAmt(),         offset=voices_csr_end + 0x78)
+        self._fcv_cfg       = regs.add("fcv_cfg",       self.FcvCfg(),        offset=voices_csr_end + 0x7C)
+        self._fcv_note      = regs.add("fcv_note",      self.FcvNote(),       offset=voices_csr_end + 0x80)
         self._bridge = csr.Bridge(regs.as_memory_map())
         super().__init__({
             "bus": In(csr.Signature(addr_width=regs.addr_width, data_width=regs.data_width)),
@@ -579,9 +656,19 @@ class SynthPeripheral(wiring.Component):
             m.d.sync += self.synth.out_gain.eq(self._out_gain.f.value.w_data)
         with m.If(self._env_amt.f.value.w_stb):
             m.d.sync += self.synth.env_amt.as_value().eq(self._env_amt.f.value.w_data)
-        for i, reg in enumerate(self._cutoff_base):
+        for reg, port in ((self._fcv_base, self.synth.fcv_base), (self._fcv_gain, self.synth.fcv_gain),
+                          (self._fenv_attack, self.synth.fenv_attack), (self._fenv_decay, self.synth.fenv_decay),
+                          (self._fenv_release, self.synth.fenv_release)):
             with m.If(reg.f.value.w_stb):
-                m.d.sync += self.synth.voice_cutoff_base[i].as_value().eq(reg.f.value.w_data)
+                m.d.sync += port.eq(reg.f.value.w_data)
+        with m.If(self._fenv_sustain.f.value.w_stb):
+            m.d.sync += self.synth.fenv_sustain.as_value().eq(self._fenv_sustain.f.value.w_data)
+        with m.If(self._fcv_cfg.element.w_stb):
+            m.d.sync += [
+                self.synth.fenv_legato.eq(self._fcv_cfg.f.legato.w_data),
+                self.synth.route_b.eq(self._fcv_cfg.f.route_b.w_data),
+            ]
+        m.d.comb += self._fcv_note.f.note.r_data.eq(self.synth.fcv_note)
 
         # ADSR parameters
         with m.If(self._attack_rate.f.value.w_stb):
@@ -723,7 +810,7 @@ class JunoSoc(TiliquaSoc):
     # Stored in manifest and used by bootloader for brief summary of each bitstream.
     bitstream_help = BitstreamHelp(
         brief="TQ-Jimbo: TQ-106 variant, external filter",
-        io_left=['cv: pitch', 'cv: cutoff', 'cv', 'cv', 'cv: lfo', 'cv: env', 'out L', 'out R'],
+        io_left=['cv: pitch / return', 'cv: cutoff', 'cv', 'cv', 'filter cv / send', 'cv: lfo', 'out L', 'out R'],
         io_right=['navigate menu', 'MIDI host', 'video out', '', '', 'TRS MIDI in']
     )
 

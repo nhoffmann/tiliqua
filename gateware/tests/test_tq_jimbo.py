@@ -22,14 +22,17 @@ import top.tq_jimbo
 from top.tq_106.sim_render import Note, Params, prepare
 from top.tq_jimbo.jimbo_voice import MultiVca
 from top.tq_jimbo.vca_model import VcaModel
+from top.tq_jimbo.jimbo_fcv import FilterCv, FilterEnv, fcv_model, GAIN_1V_OCT
+from top.tq_106.adsr_model import attack_inc_for_time, eps_for_time
 
 # top.py imports its sibling modules by bare name (it runs as a script).
 sys.path.append(os.path.dirname(top.tq_jimbo.__file__))
 
 
-def render_top_level(synth_cls, n_samples=300):
+def render_top_level(synth_cls, n_samples=300, extra=None, channels=(2, 3)):
     """Whole synth as on hardware (MIDI tracker -> core -> output stage -> 4-channel
-    merge): one MIDI note-on, returns out2 / out3 samples."""
+    merge): one MIDI note-on, returns the samples of ``channels`` (default out2 / out3).
+    ``extra``: port name -> raw value, set before the note."""
     _, settings, _ = prepare([Note(0, 60, 0.0, 1.0)], 0.01, Params(sustain=1.0, cutoff=0.6))
     dut = synth_cls()
     out = []
@@ -41,8 +44,12 @@ def render_top_level(synth_cls, n_samples=300):
             port = getattr(dut, name)
             ctx.set(port.as_value() if hasattr(port, "as_value") else port, raw)
         ctx.set(dut.drive, 6636)            # fw out.rs: default level, drive off
-        for v in range(synth_cls.N_VOICES):
-            ctx.set(dut.voice_cutoff_base[v].as_value(), int(0.6 * 32768))
+        if hasattr(dut, "voice_cutoff_base"):
+            for v in range(synth_cls.N_VOICES):
+                ctx.set(dut.voice_cutoff_base[v].as_value(), int(0.6 * 32768))
+        for name, raw in (extra or {}).items():
+            port = getattr(dut, name)
+            ctx.set(port.as_value() if hasattr(port, "as_value") else port, raw)
         ctx.set(dut.i.valid, 1)
         ctx.set(dut.o.ready, 1)
         await ctx.tick().repeat(10)
@@ -52,7 +59,7 @@ def render_top_level(synth_cls, n_samples=300):
         while len(out) < n_samples:
             await ctx.tick()
             if ctx.get(dut.o.valid):
-                out.append([ctx.get(dut.o.payload[k].as_value()) for k in (2, 3)])
+                out.append([ctx.get(dut.o.payload[k].as_value()) for k in channels])
 
     sim = Simulator(dut)
     sim.add_clock(1 / 60e6)
@@ -164,3 +171,88 @@ class TqJimboTests(unittest.TestCase):
         a = render_top_level(JunoSynth)[100:]
         self.assertGreater(np.abs(a).max(), 500)            # audible, not silence
         self.assertTrue(np.array_equal(a[:, 0], a[:, 1]))   # chorus off: L == R
+
+    def test_fcv_bit_exact(self):
+        """FilterCv sum and volt scaling match fcv_model (random inputs incl. extremes)."""
+        dut = FilterCv()
+        rng = random.Random(2)
+        cases = [(32767, 65535, 32767, 32767, 32767, 32767),
+                 (-32768, 65535, -32768, -32768, -32768, 32767),
+                 (0, 0, 0, 0, 4000, GAIN_1V_OCT)]
+        cases += [(rng.randrange(-32768, 32768), rng.randrange(65536), rng.randrange(-32768, 32768),
+                   rng.randrange(-32768, 32768), rng.randrange(-32768, 32768),
+                   rng.randrange(-32768, 32768)) for _ in range(300)]
+        errs = []
+
+        async def testbench(ctx):
+            for case in cases:
+                for port, v in zip(("base", "env", "env_amt", "lfo", "cv_in", "gain"), case):
+                    ctx.set(getattr(dut, port), v)
+                await ctx.tick().repeat(5)
+                got = ctx.get(dut.out.as_value())
+                if got != fcv_model(*case):
+                    errs.append((case, got, fcv_model(*case)))
+
+        sim = Simulator(dut)
+        sim.add_clock(1 / 60e6)
+        sim.add_testbench(testbench)
+        sim.run()
+        self.assertEqual(errs[:3], [])
+        # 1 V/oct: +1 octave (3276.8 raw) -> 4000 counts = 1 V; CV in 1 V -> ~1 V out
+        self.assertEqual(fcv_model(3277, 0, 0, 0, 0, GAIN_1V_OCT), 4000)
+        self.assertLess(abs(fcv_model(0, 0, 0, 0, 4000, GAIN_1V_OCT) - 4000), 10)
+
+    def test_filter_env_retrig_legato(self):
+        """Filter envelope: attack / decay to sustain / release; a second note while the
+        first is held restarts the attack (retrig) or doesn't (legato)."""
+        TICK = 64           # clocks per audio frame in this test
+
+        def run(legato):
+            dut = FilterEnv(6)
+            trace = []
+
+            async def testbench(ctx):
+                ctx.set(dut.legato, legato)
+                ctx.set(dut.attack_rate, attack_inc_for_time(0.002))
+                ctx.set(dut.decay_rate, eps_for_time(0.004))
+                ctx.set(dut.sustain_level.as_value(), 0x4000)
+                ctx.set(dut.release_rate, eps_for_time(0.004))
+                for frame in range(900):
+                    ctx.set(dut.voice_gates[0], int(frame < 700))
+                    ctx.set(dut.voice_gates[1], int(400 <= frame < 700))
+                    ctx.set(dut.tick, 1)
+                    await ctx.tick()
+                    ctx.set(dut.tick, 0)
+                    await ctx.tick().repeat(TICK - 1)
+                    trace.append(ctx.get(dut.env))
+
+            sim = Simulator(dut)
+            sim.add_clock(1 / 60e6)
+            sim.add_testbench(testbench)
+            sim.run()
+            return np.array(trace)
+
+        for legato in (0, 1):
+            t = run(legato)
+            self.assertGreater(t[90:110].max(), 0xF000)                  # attack to full
+            self.assertLess(abs(int(t[390]) - 0x4000), 0x200)             # sustain
+            if legato:
+                self.assertLess(t[400:700].max(), 0x4400)                 # no retrigger
+            else:
+                self.assertGreater(t[400:700].max(), 0xF000)              # attack again
+            self.assertLess(t[-1], 0x100)                                 # released
+
+    def test_top_level_filter_cv_and_insert_loop(self):
+        """out0 = filter CV (source 5): rises with the filter envelope after a note.
+        Routing B: out0 carries the dry mix, the chorus takes in0 (0 here: silent)."""
+        from top.tq_jimbo.top import JunoSynth
+        fast = dict(fenv_attack=attack_inc_for_time(0.002), fenv_decay=eps_for_time(0.5),
+                    fenv_sustain=0xC000, fenv_release=eps_for_time(0.5))
+        a = render_top_level(JunoSynth, 300, channels=(0, 2), extra=dict(
+            cv_out0_src=5, env_amt=16384, fcv_base=0, fcv_gain=GAIN_1V_OCT, **fast))
+        self.assertEqual(a[0, 0], 0)                         # base 0, no env yet: 0 V
+        self.assertGreater(a[-1, 0], 4000)                   # env x 0.5 = 5 oct -> ~5 V (attack)
+        b = render_top_level(JunoSynth, 300, channels=(0, 2), extra=dict(route_b=1, **fast))
+        self.assertGreater(np.abs(b[100:, 0]).max(), 500)    # dry send on out0
+        self.assertLess(np.abs(b[100:, 1]).max(), 50)        # chorus fed by in0 = 0
+

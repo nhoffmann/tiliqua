@@ -99,7 +99,7 @@ fn edited(seed: usize) -> Opts {
 
 fn patch_pages_mut(o: &mut Opts) -> impl Iterator<Item = &mut dyn OptionTrait> {
     [o.voice.options_mut(), o.lfo.options_mut(), o.dco.options_mut(),
-     o.vcf.options_mut(), o.adsr.options_mut(), o.effect.options_mut()]
+     o.vcf.options_mut(), o.fenv.options_mut(), o.adsr.options_mut(), o.effect.options_mut()]
         .into_iter().flatten()
 }
 

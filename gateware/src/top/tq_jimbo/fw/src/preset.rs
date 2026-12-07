@@ -22,7 +22,7 @@ use heapless::String;
 use opts::{OptionPage, OptionString, OptionTrait};
 use strum::IntoEnumIterator;
 
-use crate::options::{AdsrOpts, Bank, DcoOpts, EffectOpts, Group, LfoOpts, Opts, PatchNum, VcfOpts, VoiceOpts};
+use crate::options::{AdsrOpts, Bank, DcoOpts, EffectOpts, FenvOpts, Group, LfoOpts, Opts, PatchNum, VcfOpts, VoiceOpts};
 
 pub const FORMAT: u8 = 1;
 /// Max record size (header + entries). Today's 32 patch options need ~230 B.
@@ -47,7 +47,7 @@ pub const AUTOSAVE_MS: u32 = 2_000;
 macro_rules! patch_pages {
     ($o:expr, $method:ident) => {
         [$o.voice.$method(), $o.lfo.$method(), $o.dco.$method(),
-         $o.vcf.$method(), $o.adsr.$method(), $o.effect.$method()]
+         $o.vcf.$method(), $o.fenv.$method(), $o.adsr.$method(), $o.effect.$method()]
     };
 }
 
@@ -60,7 +60,8 @@ macro_rules! patch_layout {
         $m!(voice: VoiceOpts [assign, porta, detune, variance, bend, bend_vcf, wheel, wheel_vcf]);
         $m!(lfo: LfoOpts [rate, delay, mode]);
         $m!(dco: DcoOpts [range, lfo, pw, pwm_mode, pulse, saw, sub, noise]);
-        $m!(vcf: VcfOpts [cutoff, env_pol, env_amt, lfo, kbd_track]);
+        $m!(vcf: VcfOpts [cutoff, env_pol, env_amt, lfo, kbd_track, trig]);
+        $m!(fenv: FenvOpts [attack, decay, sustain, release]);
         $m!(adsr: AdsrOpts [vca_mode, attack, decay, sustain, release]);
         $m!(effect: EffectOpts [chorus, level, drive]);
     };

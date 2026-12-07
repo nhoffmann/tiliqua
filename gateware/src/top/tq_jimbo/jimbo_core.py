@@ -12,7 +12,7 @@ top level (``top.py``) and offline renders.
   (each handshake on ``o``), routed to:
   - pitch: ``voice_pitch = glide(voice_pitch_base + detune) + bend + vib + range``
     (``JunoGlide`` portamento per voice; bend, vibrato, DCO range immediate),
-  - filter: ``cutoff_mod`` (unused until the filter CV, step 3),
+  - filter CV: ``cutoff_mod`` (normalized octaves, ``jimbo_fcv.FilterCv``),
   - pulse width: ``pw_point`` (manual or LFO PWM).
 """
 
@@ -24,13 +24,13 @@ from tiliqua.dsp import ASQ
 
 # top.py runs as a script (sibling imports); tests / sim_render import the package.
 try:
-    from juno_voice import MultiADSR, PipelinedMAC, PitchToInc
+    from juno_voice import MultiADSR, PipelinedMAC, PitchToInc, clamp_bits
     from jimbo_voice import JimboVoice
     from juno_lfo import JunoLfo
     from juno_fx import JunoFx
     from juno_glide import JunoGlide, COEF_BITS as GLIDE_COEF_BITS, DETUNE_BITS
 except ImportError:
-    from top.tq_106.juno_voice import MultiADSR, PipelinedMAC, PitchToInc
+    from top.tq_106.juno_voice import MultiADSR, PipelinedMAC, PitchToInc, clamp_bits
     from top.tq_jimbo.jimbo_voice import JimboVoice
     from top.tq_106.juno_lfo import JunoLfo
     from top.tq_106.juno_fx import JunoFx
@@ -77,6 +77,11 @@ class JunoCore(wiring.Component):
 
             # chorus (JunoFx; its HPF is fixed to flat)
             "chorus_mode":   In(2),
+            # routing B (insert loop): the dry mono sum goes out on ``send`` (x 4,
+            # ASQ), the chorus takes ``ret`` (/ 4) instead (external filter in between)
+            "route_b":       In(1),
+            "send":          Out(ASQ),
+            "ret":           In(ASQ),
 
             # LFO
             "lfo_rate_inc":   In(unsigned(32)),
@@ -88,6 +93,7 @@ class JunoCore(wiring.Component):
             "voice_active":  Out(data.ArrayLayout(unsigned(1), n)),
             "voice_cutoffs": Out(data.ArrayLayout(unsigned(8), n)),
             "lfo":           Out(signed(16)),
+            "cutoff_mod":    Out(signed(16)),
             # envelope of one voice (CV out)
             "env_tap_voice": In(range(n)),
             "env_tap":       Out(MultiADSR.EnvUQ),
@@ -117,6 +123,7 @@ class JunoCore(wiring.Component):
             lfo.pw_knob.eq(self.pw_knob),
             lfo.pwm_lfo.eq(self.pwm_lfo),
             self.lfo.eq(lfo.lfo),
+            self.cutoff_mod.eq(lfo.cutoff_mod),
         ]
 
         # DCO range: -12 / 0 / +12 semitones (PitchSQ raw = semitones * 1024)
@@ -153,7 +160,17 @@ class JunoCore(wiring.Component):
             voice.env_tap_voice.eq(self.env_tap_voice),
             self.env_tap.eq(voice.env_tap),
         ]
-        wiring.connect(m, voice.o, fx.i)
+        # voice sum -> chorus (A), or -> send, return -> chorus (B, insert loop);
+        # the voice stream still paces the chorus in both
+        m.d.comb += [
+            fx.i.valid.eq(voice.o.valid),
+            voice.o.ready.eq(fx.i.ready),
+            fx.i.payload.as_value().eq(Mux(self.route_b, self.ret.as_value() >> 2,
+                                           voice.o.payload.as_value())),
+        ]
+        with m.If(voice.o.valid & voice.o.ready):
+            m.d.sync += self.send.as_value().eq(
+                clamp_bits(m, voice.o.payload.as_value() << 2, 16))
         wiring.connect(m, fx.o, wiring.flipped(self.o))
 
         return m

@@ -188,7 +188,9 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
 
         // CV inputs (fw cv.rs): pitch / cutoff routed in gateware at audio rate,
         // other targets as knob offsets here
-        let cv_targets = [opts.cv.in0.value, opts.cv.in1.value, opts.cv.in2.value, opts.cv.in3.value];
+        // Routing B (insert loop): in0 is the filter return, not a CV input
+        let in0 = if opts.cv.route.value == Routing::Loop { CvTarget::Off } else { opts.cv.in0.value };
+        let cv_targets = [in0, opts.cv.in1.value, opts.cv.in2.value, opts.cv.in3.value];
         let cv_amts = [opts.cv.amt0.value, opts.cv.amt1.value, opts.cv.amt2.value, opts.cv.amt3.value];
         let cv_samples = app.ui.pmod.sample_i();
         let cv_jack = app.ui.pmod.jack();
@@ -211,12 +213,13 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
 
         app.synth.set_fx(opts.effect.chorus.value as u8);
 
-        // Exponential cutoff (normalized octaves, 32768 = 1.0 = 10 octaves).
-        // Per voice: knob (Juno-106 slider curve) + keyboard tracking (relative to C4)
-        // + bender / mod wheel (VOICE bend-vcf / wheel-vcf) + variance.
-        // Env amount (bipolar) and CV in1 are added per sample in gateware.
+        // Filter CV (TQ-Jimbo, jimbo_fcv): base in normalized octaves (32768 = 10
+        // octaves, 0 = 0 V): cutoff knob linear around its centre (+-5 octaves) +
+        // keyboard tracking (last note, relative to C4) + bender / mod wheel. Filter
+        // envelope x amount, LFO and CV in are added per sample in gateware; the
+        // gain sets volts per octave (CV page `scale`, 1.0 = 1 V/oct).
         {
-            let cutoff = vcf::cutoff_knob_to_c(app.cutoff_smoother.proc_u16(opts.vcf.cutoff.value));
+            let cutoff = i32::from(app.cutoff_smoother.proc_u16(opts.vcf.cutoff.value)) - 16384;
             let kbd = i32::from(opts.vcf.kbd_track.value);
             // bender -> VCF (Juno-106 bender VCF sensitivity)
             let bend = i32::from(app.synth.pitch_bend());
@@ -224,20 +227,30 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
             // mod wheel -> VCF: 0 .. +WHEEL_VCF_RANGE
             let wheel_off = i32::from(app.mod_wheel) * i32::from(opts.voice.wheel_vcf.value) / 127
                             * WHEEL_VCF_RANGE >> 15;
-            let notes = app.synth.voice_notes();
-            for (voice, note) in notes.iter().enumerate() {
-                // kbd * (note - C4) / 12 octaves, 1 octave = 1/10 = 3276.8 raw
-                let track = kbd * (i32::from(*note) - vcf::KBD_REF_NOTE) / 120;
-                let var = variance::cutoff_raw(voice, opts.voice.variance.value);
-                let base = (cutoff + track + bend_off + wheel_off + var).clamp(-32768, 32767);
-                app.synth.set_cutoff_base(voice, base as i16);
-            }
+            // kbd * (note - C4) / 12 octaves, 1 octave = 1/10 = 3276.8 raw
+            let note = i32::from(app.synth.fcv_note());
+            let track = kbd * (note - vcf::KBD_REF_NOTE) / 120;
+            let base = (cutoff + track + bend_off + wheel_off).clamp(-32768, 32767);
+            app.synth.set_fcv_base(base as i16);
+            // 1 V/oct = 20000 (jimbo_fcv.GAIN_1V_OCT), scale 16384 = 1.0
+            app.synth.set_fcv_gain((u32::from(opts.cv.scale.value) * 20000 / 16384).min(32767) as i16);
             let amt = i32::from(cvk(opts.vcf.env_amt.value, CvTarget::EnvAmt)).min(32767);
             let amt = match opts.vcf.env_pol.value {
                 EnvPolarity::Pos => amt,
                 EnvPolarity::Neg => -amt,
             };
             app.synth.set_env_amt(amt as i16);
+            app.synth.set_fcv_cfg(opts.vcf.trig.value == FenvTrig::Legato,
+                                  opts.cv.route.value == Routing::Loop);
+            let fenv_knobs = (opts.fenv.attack.value, opts.fenv.decay.value, opts.fenv.release.value);
+            if app.last_fenv_knobs != Some(fenv_knobs) {
+                app.last_fenv_knobs = Some(fenv_knobs);
+                app.fenv_rates = (env::attack_inc(env::knob_to_time(fenv_knobs.0, &env::ATTACK_S)),
+                                  env::eps(env::knob_to_time(fenv_knobs.1, &env::DECAY_S)),
+                                  env::eps(env::knob_to_time(fenv_knobs.2, &env::RELEASE_S)));
+            }
+            let (a, d, r) = app.fenv_rates;
+            app.synth.set_fenv(a, d, (u32::from(opts.fenv.sustain.value) * 65535 / 32768) as u16, r);
         }
 
         app.synth.set_midi_channel_filter(opts.misc.midi_ch.value.to_filter());
@@ -352,6 +365,12 @@ fn build_cc_mapper(opts: &Opts) -> MidiCcMapper {
     m.add(28, global_index(opts, &opts.vcf.env_pol),     CcMapMode::Absolute);
     m.add(29, global_index(opts, &opts.vcf.kbd_track),   CcMapMode::Absolute);
     m.add(34, global_index(opts, &opts.vcf.lfo),         CcMapMode::Absolute);
+    m.add(47, global_index(opts, &opts.vcf.trig),        CcMapMode::Absolute);
+    // FENV page (TQ-Jimbo filter envelope)
+    m.add(48, global_index(opts, &opts.fenv.attack),      CcMapMode::Absolute);
+    m.add(49, global_index(opts, &opts.fenv.decay),       CcMapMode::Absolute);
+    m.add(50, global_index(opts, &opts.fenv.sustain),     CcMapMode::Absolute);
+    m.add(51, global_index(opts, &opts.fenv.release),     CcMapMode::Absolute);
     // ADSR page (CC 30-33)
     m.add(30, global_index(opts, &opts.adsr.attack),  CcMapMode::Absolute);
     m.add(31, global_index(opts, &opts.adsr.decay),   CcMapMode::Absolute);
@@ -379,6 +398,8 @@ struct App {
     mod_wheel: u8,
     // last envelope knobs written (attack, decay, release)
     last_env_knobs: Option<(u16, u16, u16)>,
+    last_fenv_knobs: Option<(u16, u16, u16)>,
+    fenv_rates: (u32, u32, u32),
     // last LFO knobs written (rate, delay, dco depth, vcf depth)
     last_lfo_knobs: Option<(u16, u16, u16, u16, u16, u8, LfoMode)>,
     // last portamento knob written
@@ -417,6 +438,8 @@ impl App {
             last_porta: None,
             last_voice_knobs: None,
             last_env_knobs: None,
+            last_fenv_knobs: None,
+            fenv_rates: (0, 0, 0),
             cc_mapper,
             uptime_ms: 0,
             program_change: false,
@@ -885,6 +908,27 @@ fn main() -> ! {
                         opts.adsr.decay.value,
                         opts.adsr.sustain.value,
                         opts.adsr.release.value,
+                        HUE,
+                        highlight).ok();
+                }
+                if page == Page::Fenv {
+                    use draw::AdsrPhase;
+                    let highlight = opts.selected().and_then(|i| {
+                        match opts.view().options()[i].key().value() {
+                            v if v == opts.fenv.attack.key().value()  => Some(AdsrPhase::Attack),
+                            v if v == opts.fenv.decay.key().value()   => Some(AdsrPhase::Decay),
+                            v if v == opts.fenv.sustain.key().value() => Some(AdsrPhase::Sustain),
+                            v if v == opts.fenv.release.key().value() => Some(AdsrPhase::Release),
+                            _ => None,
+                        }
+                    });
+                    draw::draw_adsr(&mut display,
+                        h_active/2-62, 362,
+                        125, 40,
+                        opts.fenv.attack.value,
+                        opts.fenv.decay.value,
+                        opts.fenv.sustain.value,
+                        opts.fenv.release.value,
                         HUE,
                         highlight).ok();
                 }

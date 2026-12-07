@@ -26,7 +26,7 @@ use crate::options::{Opts, Page};
 
 /// Pages drawn as panel sections (sliders / LED groups in columns).
 pub fn is_panel_page(page: Page) -> bool {
-    matches!(page, Page::Voice | Page::Lfo | Page::Dco | Page::Vcf | Page::Env | Page::Fx)
+    matches!(page, Page::Voice | Page::Lfo | Page::Dco | Page::Vcf | Page::Fenv | Page::Env | Page::Fx)
 }
 
 /// Pages drawn as rows ([`draw_rows`]).
@@ -34,9 +34,9 @@ pub fn is_row_page(page: Page) -> bool {
     matches!(page, Page::Preset | Page::Cv | Page::Misc)
 }
 
-const SECTIONS: [(Page, &str); 10] = [
+const SECTIONS: [(Page, &str); 11] = [
     (Page::Help, "HELP"), (Page::Preset, "PRESET"), (Page::Voice, "VOICE"),
-    (Page::Lfo, "LFO"), (Page::Dco, "DCO"), (Page::Vcf, "VCF"), (Page::Env, "ENV"),
+    (Page::Lfo, "LFO"), (Page::Dco, "DCO"), (Page::Vcf, "FCV"), (Page::Fenv, "FENV"), (Page::Env, "ENV"),
     (Page::Fx, "FX"), (Page::Cv, "CV"), (Page::Misc, "MISC"),
 ];
 
@@ -49,7 +49,7 @@ fn label(name: &str) -> &str {
         "range" => "RANGE", "lfo" => "LFO", "pw" => "PW", "pwm-mode" => "PWM",
         "pulse" => "PULSE", "saw" => "SAW", "sub" => "SUB", "noise" => "NOISE",
         "cutoff" => "FREQ", "env-pol" => "POL",
-        "env-amt" => "ENV", "kbd-track" => "KYBD",
+        "env-amt" => "ENV", "kbd-track" => "KYBD", "trig" => "TRIG",
         "vca-mode" => "VCA", "attack" => "A", "decay" => "D", "sustain" => "S",
         "release" => "R",
         "chorus" => "CHORUS", "level" => "LEVEL", "drive" => "DRIVE",
@@ -65,6 +65,7 @@ fn led_labels(name: &str) -> &'static [&'static str] {
         "assign" => &["poly", "uni"],
         "pwm-mode" => &["man", "lfo"],
         "env-pol" => &["+", "-"],
+        "trig" => &["retrig", "legato"],
         "vca-mode" => &["env", "gate"],
         "mode" => &["auto", "man"],
         _ => &[],
@@ -347,7 +348,7 @@ type Row = (&'static str, &'static [(usize, W)]);
 const ON_OFF: W = W::Switch;
 const CV_IN: W = W::Window(96);
 const CV_AMT: W = W::HSlider(150, true);
-const CV_OUT: W = W::Leds(&["off", "lfo", "env", "gate", "pitch"]);
+const CV_OUT: W = W::Leds(&["off", "lfo", "env", "gate", "pitch", "fcv", "fenv"]);
 
 // Option indices follow the struct order in options.rs (PresetOpts, CvOpts, MiscOpts).
 const NUM_KEYS: &[&str] = &["1", "2", "3", "4", "5", "6", "7", "8"];
@@ -371,6 +372,8 @@ const CV_ROWS: &[Row] = &[
     ("IN3", &[(6, CV_IN), (7, CV_AMT)]),
     ("OUT0", &[(8, CV_OUT)]),
     ("OUT1", &[(9, CV_OUT)]),
+    ("ROUTE", &[(10, W::Leds(&["direct", "loop"]))]),
+    ("V/OCT", &[(11, W::HSlider(150, false))]),
 ];
 const MISC_ROWS: &[Row] = &[
     ("CC SHOW", &[(0, ON_OFF)]),

@@ -53,18 +53,32 @@ impl Synth {
         self.registers.env_amt().write(|w| unsafe { w.value().bits(value as u16) } );
     }
 
-    /// Per-voice cutoff base in normalized octaves (i16: 32768 = 1.0 = 10 octaves).
-    pub fn set_cutoff_base(&mut self, voice: usize, value: i16)  {
-        let v = value as u16;
-        match voice {
-            0 => { self.registers.cutoff_base0().write(|w| unsafe { w.value().bits(v) } ); }
-            1 => { self.registers.cutoff_base1().write(|w| unsafe { w.value().bits(v) } ); }
-            2 => { self.registers.cutoff_base2().write(|w| unsafe { w.value().bits(v) } ); }
-            3 => { self.registers.cutoff_base3().write(|w| unsafe { w.value().bits(v) } ); }
-            4 => { self.registers.cutoff_base4().write(|w| unsafe { w.value().bits(v) } ); }
-            5 => { self.registers.cutoff_base5().write(|w| unsafe { w.value().bits(v) } ); }
-            _ => {}
-        }
+    /// Filter CV base (TQ-Jimbo): normalized octaves (i16: 32768 = 10 octaves), 0 = 0 V.
+    pub fn set_fcv_base(&mut self, value: i16)  {
+        self.registers.fcv_base().write(|w| unsafe { w.value().bits(value as u16) } );
+    }
+
+    /// Filter CV gain, Q2.14 output counts per normalized unit (20000 = 1 V/oct).
+    pub fn set_fcv_gain(&mut self, value: i16)  {
+        self.registers.fcv_gain().write(|w| unsafe { w.value().bits(value as u16) } );
+    }
+
+    /// Filter envelope: attack increment, decay / release eps, sustain UQ(0,16).
+    pub fn set_fenv(&mut self, attack: u32, decay: u32, sustain: u16, release: u32)  {
+        self.registers.fenv_attack().write(|w| unsafe { w.value().bits(attack) } );
+        self.registers.fenv_decay().write(|w| unsafe { w.value().bits(decay) } );
+        self.registers.fenv_sustain().write(|w| unsafe { w.value().bits(sustain) } );
+        self.registers.fenv_release().write(|w| unsafe { w.value().bits(release) } );
+    }
+
+    /// Filter envelope trigger (legato) and routing B (insert loop).
+    pub fn set_fcv_cfg(&mut self, legato: bool, route_b: bool)  {
+        self.registers.fcv_cfg().write(|w| w.legato().bit(legato).route_b().bit(route_b));
+    }
+
+    /// Note of the last-played voice (filter keyboard tracking).
+    pub fn fcv_note(&self) -> u8 {
+        self.registers.fcv_note().read().note().bits()
     }
 
     pub fn set_attack_rate(&mut self, value: u32)  {

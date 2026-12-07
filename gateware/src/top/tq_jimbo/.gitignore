@@ -1,3 +1,4 @@
 *.bin
 pac/
 fw/memory.x
+!fw_test/lib_fixture.bin

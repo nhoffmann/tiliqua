@@ -183,18 +183,6 @@ impl ParamWriter {
         let v = o.mix.dry.value;
         self.put(vx, P_VOC_DRY_LEVEL, v as i32, || pct(v, 16384).min(65535));
 
-        // Stutter (capture buffer); performance keys come in step 4
-        let s = &o.stutter;
-        let v = on(s.hold.value);
-        self.put(vx, P_CAP_ACTIVE, v, || v);
-        self.put(vx, P_CAP_RETRIG, 0, || 0);
-        let v = (s.mode.value == StutterMode::Reverse) as i32;
-        self.put(vx, P_CAP_MODE, v, || v);
-        let v = s.length.value as u32;
-        self.put(vx, P_CAP_LENGTH, v as i32, || ms_samples(v));
-        let v = s.speed.value;
-        self.put(vx, P_CAP_SPEED, v as i32, || pct(v, 256).clamp(1, 2047));
-
         // Delay
         let e = &o.delay;
         let v = e.time.value as u32;

@@ -16,7 +16,6 @@ pub enum Page {
     Carrier,
     Vocoder,
     Mix,
-    Stutter,
     Delay,
     Out,
     Midi,
@@ -152,14 +151,6 @@ pub enum SyncRatio {
     #[strum(serialize = "4")]   Four,
 }
 
-#[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
-#[strum(serialize_all = "kebab-case")]
-pub enum StutterMode {
-    #[default]
-    Stutter,
-    Reverse,
-}
-
 /// Performance octave (key range split): MIDI octave reserved for FX keys.
 #[repr(u8)]
 #[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
@@ -227,10 +218,6 @@ int_params!(SpreadParams<u16>     { step: 5, min: 0, max: 1600, format: IntForma
 // Vocoder
 int_params!(EnvMsParams<u16>      { step: 1, min: 0, max: 2000, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "ms" } });
 int_params!(BandShiftParams<i8>   { step: 1, min: -15, max: 15 });
-
-// Stutter
-int_params!(SliceMsParams<u16>    { step: 5, min: 5, max: 2700, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "ms" } });
-int_params!(SpeedParams<u16>      { step: 5, min: 5, max: 800, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "%" } });
 
 // Delay
 int_params!(DelayMsParams<u16>    { step: 10, min: 0, max: 21800, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "ms" } });
@@ -351,18 +338,6 @@ pub struct MixOpts {
 }
 
 #[derive(OptionPage, Clone)]
-pub struct StutterOpts {
-    #[option]
-    pub hold: EnumOption<OnOff>,
-    #[option]
-    pub mode: EnumOption<StutterMode>,
-    #[option(125)]
-    pub length: IntOption<SliceMsParams>,
-    #[option(100)]
-    pub speed: IntOption<SpeedParams>,
-}
-
-#[derive(OptionPage, Clone)]
 pub struct DelayOpts {
     #[option(500)]
     pub time: IntOption<DelayMsParams>,
@@ -434,8 +409,6 @@ pub struct Opts {
     pub vocoder: VocoderOpts,
     #[page(Page::Mix)]
     pub mix: MixOpts,
-    #[page(Page::Stutter)]
-    pub stutter: StutterOpts,
     #[page(Page::Delay)]
     pub delay: DelayOpts,
     #[page(Page::Out)]

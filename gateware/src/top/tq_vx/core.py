@@ -4,16 +4,17 @@ TQ-VX audio core (phase 4, step 1): the phase 2 blocks as one chain.
 
     in0 (mic) -> gate -> compressor -> drive -> vocoder (voice; out0 = vocoder + dry mix)
     carrier (internal, or in2 with car_src) -> vocoder (carrier)
-        -> capture -> delay -> limiter (makeup = master level) -> out3
+        -> delay -> limiter (makeup = master level) -> out3
 
     out0 = carrier, out1 = vocal envelope CV (0 .. 5 V), out2 = gate CV (5 V
     while the gate is open).
 
 Blocks are connected by streams; each holds one sample, so the chain is
 pipelined (throughput = the slowest block, the vocoder at ~880 of 1250 clocks).
-Compressor and limiter are the two channels of one ``DynamicsBank``. Delay and
-capture share one PSRAM port (``bus``, wishbone arbiter): delay at
-``DELAY_BASE``, capture at ``CAPTURE_BASE``.
+Compressor and limiter are the two channels of one ``DynamicsBank``. The delay
+owns the PSRAM port (``bus``) at ``DELAY_BASE``. The stutter / reverse capture
+buffer (``capture.py``) was removed from the chain for FPGA space (2026-12-07,
+PLAN.md); the block and its tests stay.
 
 Parameters: every block parameter is a register written over one parameter
 bus (``param``: 8-bit index + 24-bit value, sign-extended where signed),
@@ -31,7 +32,6 @@ from tiliqua import midi
 from tiliqua.midi.types import Status
 from tiliqua.dsp import ASQ
 
-from top.tq_vx.capture import Capture
 from top.tq_vx.carrier import N_VOICES, Carrier
 from top.tq_vx.delay import DigitalDelay
 from top.tq_vx.drive import Drive
@@ -43,9 +43,7 @@ from top.tq_vx.perf import PerfClock, apply_overrides, overridden_params, sync_l
 from top.tq_vx.vocoder import Vocoder
 
 DELAY_BASE = 0x800000           # PSRAM byte offsets (upper 8 MiB, as the stock sampler)
-CAPTURE_BASE = 0xA00000
 DELAY_LEN = 1 << 20             # 21.8 s
-CAPTURE_LEN = 1 << 18           # 5.5 s
 
 GATE_HIGH = 20000               # 5 V (4000 per volt)
 PARAM_BITS = 24
@@ -65,7 +63,7 @@ class VxCore(wiring.Component):
     param: In(stream.Signature(ParamWrite))
     bus: Out(wishbone.Signature(addr_width=22, data_width=32, granularity=8, features={"bte", "cti"}))
 
-    TAPS = ("gate", "comp", "drive", "voc", "cap", "dly", "gr0", "gr1")
+    TAPS = ("gate", "comp", "drive", "voc", "dly", "gr0", "gr1")
 
     def __init__(self, overrides=None, debug_taps=None):
         """``overrides``: {param name: initial value} instead of the block
@@ -80,7 +78,6 @@ class VxCore(wiring.Component):
         self.drive = Drive()
         self.carrier = Carrier()
         self.vocoder = Vocoder()
-        self.capture = Capture(buf=CAPTURE_LEN, base=CAPTURE_BASE)
         self.delay = DigitalDelay(max_delay=DELAY_LEN, base=DELAY_BASE)
         self.car_src = Signal(init=0, name="car_src")             # 0 internal carrier, 1 in2
         self.midi = VxMidi()
@@ -109,7 +106,6 @@ class VxCore(wiring.Component):
         block("car", self.carrier)
         t.append(("car_src", self.car_src))
         block("voc", self.vocoder)
-        block("cap", self.capture)
         block("dly", self.delay)
         block("dtime", self.dtime)
         block("lim", self.dyn, [f"{k}_1" for k in DYN_PARAMS], {f"{k}_1": k for k in DYN_PARAMS})
@@ -118,8 +114,7 @@ class VxCore(wiring.Component):
 
     def elaborate(self, platform):
         m = Module()
-        for name in ("midi", "dtime", "gate", "dyn", "drive", "carrier", "vocoder", "capture",
-                     "delay"):
+        for name in ("midi", "dtime", "gate", "dyn", "drive", "carrier", "vocoder", "delay"):
             m.submodules[name] = getattr(self, name)
 
         # parameter registers
@@ -156,15 +151,11 @@ class VxCore(wiring.Component):
         for name, port in table:
             m.d.comb += port.eq(eff.get(name, regs[name]))
 
-        # PSRAM: delay + capture on one port
-        m.submodules.arbiter = arb = wishbone.Arbiter(addr_width=22, data_width=32, granularity=8,
-                                                      features={"bte", "cti"})
-        arb.add(self.delay.bus)
-        arb.add(self.capture.bus)
-        wiring.connect(m, arb.bus, wiring.flipped(self.bus))
+        # PSRAM: the delay
+        wiring.connect(m, self.delay.bus, wiring.flipped(self.bus))
 
         g, dyn, d, car, v = self.gate, self.dyn, self.drive, self.carrier, self.vocoder
-        cap, dl = self.capture, self.delay
+        dl = self.delay
 
         # input frame: forks to the gate (in0) and the carrier tick; in2 kept
         # for the external carrier
@@ -197,8 +188,7 @@ class VxCore(wiring.Component):
             m.d.sync += carrier_s.eq(car_sel)
 
         # the vocoder's out0 is already the dry + vocoder mix (voc_dry_level)
-        wiring.connect(m, v.o, cap.i)
-        wiring.connect(m, cap.o, dl.i)
+        wiring.connect(m, v.o, dl.i)
         # the limiter's (slewed) makeup is the master level
         m.d.comb += [
             dyn.i_1.valid.eq(dl.o.valid),
@@ -209,8 +199,7 @@ class VxCore(wiring.Component):
         # debug taps
         taps = {}
         for name, strm, lane in (("gate", g.o, None), ("comp", dyn.o_0, None), ("drive", d.o, None),
-                                 ("voc", v.o, 0), ("cap", cap.o, 0),
-                                 ("dly", dl.o, 0)):
+                                 ("voc", v.o, 0), ("dly", dl.o, 0)):
             if name in self.debug_taps:
                 r = Signal(signed(16), name=f"tap_{name}")
                 val = strm.payload.as_value() if lane is None else strm.payload[lane].as_value()
@@ -251,14 +240,13 @@ class VxCore(wiring.Component):
 class ChainModel:
     """Bit-exact reference for out3 (and out0) of ``VxCore``: the block models
     composed in chain order. ``params``: {param name: value} as on the
-    parameter bus (applied from the first sample). Delay and capture are
-    modelled from the moment their PSRAM is cleared (the gateware passes dry
-    before); with ``dly_level`` = 0 and ``cap_active`` = 0 both are exact
-    pass-throughs either way. The internal carrier is not modelled: use
+    parameter bus (applied from the first sample). The delay is
+    modelled from the moment its PSRAM is cleared (the gateware passes dry
+    before); with ``dly_level`` = 0 it is an exact pass-through either way. The internal carrier is not modelled: use
     ``car_src`` = 1 (carrier from in2)."""
 
     def __init__(self, params=None):
-        from top.tq_vx import capture, delay, drive, dynamics, gate, vocoder
+        from top.tq_vx import delay, drive, dynamics, gate, vocoder
         self.p = dict(params or {})
         assert self.p.get("car_src", 0) == 1, "ChainModel needs the external carrier (car_src = 1)"
 
@@ -271,8 +259,6 @@ class ChainModel:
         self.drive = drive.DriveModel(**sub("drive"))
         self.voc = vocoder.VocoderModel()
         self.voc.p.update(sub("voc"))
-        self.cap = capture.CaptureModel(CAPTURE_LEN)
-        self.cap.p.update(sub("cap"))
         self.dly = delay.DelayModel(DELAY_LEN, **sub("dly"))
         self.lim = dynamics.DynamicsModel(dynamics.LIMIT_DEFAULTS, **sub("lim"))
 
@@ -282,7 +268,6 @@ class ChainModel:
         y, _ = self.comp.step(y)
         y = self.drive.step(y)
         y, _, _ = self.voc.step(y, in2)
-        y, _ = self.cap.step(y)
         y, _ = self.dly.step(y)
         y, _ = self.lim.step(y)
         return y, in2

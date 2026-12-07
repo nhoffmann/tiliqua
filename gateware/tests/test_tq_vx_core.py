@@ -48,12 +48,12 @@ class ChainTests(unittest.TestCase):
 
     def test_chain_matches_model(self):
         """Whole chain, driven hard (drive x16 fold, heavy compression, band
-        shift, hot mix into the limiter); delay / capture transparent."""
+        shift, hot mix into the limiter); delay transparent."""
         n = 12000
         frames = np.zeros((n, 4), dtype=np.int64)
         frames[:, 0] = voice_like(n)
         frames[:, 2] = saw(n)
-        params = dict(car_src=1, dly_level=0, cap_active=0,
+        params = dict(car_src=1, dly_level=0,
                       gate_threshold=300, comp_slope=230, comp_makeup=400,
                       drive_mode=2, drive_drive=16 << 8, voc_shift=2,
                       voc_dry_level=10000, voc_level=40000, lim_makeup=-80)

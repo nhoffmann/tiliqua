@@ -20,7 +20,7 @@ TQ-VX: live vocal chain.
            │out3│─► main mono audio out
            └────┘
 
-mic -> gate -> comp -> drive -> dry + vocoder -> stutter -> delay -> out
+mic -> gate -> comp -> drive -> dry + vocoder -> delay -> out
 level -> limiter -> out3. MIDI (TRS): notes play the 4-voice carrier; the
 FX octave (MIDI page) is reserved for performance keys. CC 7 = out level.
 
@@ -34,7 +34,6 @@ FX octave (MIDI page) is reserved for performance keys. CC 7 = out level.
         CARRIER  transpose fine spread level saw pulse pw sub noise source
         VOCODER  level sibilance attack release shift rotate freeze
         MIX      dry vocoder
-        STUTTER  hold mode length speed
         DELAY    time feedback (to 200%: runaway) level freeze,
                  in1 (menu/cv/clock/midi) cv-min cv-max ratio
         OUT      level, limiter ceiling / release
@@ -46,11 +45,10 @@ Performance keys (MIDI page fx-octave, default C2..B2), active while held;
 
     .. code-block:: text
 
-        C   delay freeze          F   bitcrush
-        C#  stutter 1/16          F#  vocoder freeze
-        D   stutter 1/32          G   vocoder only (dry off)
-        D#  reverse 1 beat        B   gate chop 1/16
-        E   drive boost +48dB     G# A A#  (free)
+        C   delay freeze          F#  vocoder freeze
+        E   drive boost +48dB     G   vocoder only (dry off)
+        F   bitcrush              B   gate chop 1/16
+        C# D D# G# A A#  (free)
 
 """
 
@@ -182,7 +180,7 @@ class VxSoc(TiliquaSoc):
 
     # Stored in manifest and used by bootloader for brief summary of each bitstream.
     bitstream_help = BitstreamHelp(
-        brief="TQ-VX: live vocal chain (vocoder, drive, stutter, delay)",
+        brief="TQ-VX: live vocal chain (vocoder, drive, delay)",
         io_left=['mic in', 'cv: delay time', 'ext carrier', 'cv', 'carrier', 'cv: vocal env', 'gate', 'out'],
         io_right=['navigate menu', '', 'video out', '', '', 'TRS MIDI in']
     )
@@ -196,7 +194,7 @@ class VxSoc(TiliquaSoc):
         self.vx_periph_base = 0x00001100
 
         self.core = VxCore()
-        self.psram_periph.add_master(self.core.bus)       # delay + capture buffers
+        self.psram_periph.add_master(self.core.bus)       # delay buffer
         self.vx_periph = VxPeripheral()
         # parameter bus indices / defaults for the firmware (single source:
         # core.VxCore.param_table)
@@ -251,7 +249,7 @@ class VxSoc(TiliquaSoc):
             m.d.comb += platform.request("usb_vbus_en").o.eq(0)
             wiring.connect(m, midi_decode_trs.o, self.vx_periph.i_midi)
 
-            # MIDI realtime messages (clock): synced stutter / chop lengths
+            # MIDI realtime messages (clock): synced chop length / delay time
             wiring.connect(m, midi_decode_trs.o_rt, core.i_rt)
 
         else:

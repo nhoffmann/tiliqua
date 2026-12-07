@@ -13,7 +13,7 @@ from tiliqua.midi.types import Status
 from top.tq_vx.perf import (ACTIONS, CLOCK_TIMEOUT, PerfClock, apply_overrides, overridden_params,
                             perf_model, sync_lengths, sync_lengths_model)
 
-WIDTHS = {"cap_active": 1, "cap_length": 20, "cap_mode": 1, "dly_freeze": 1, "drive_bits": 5,
+WIDTHS = {"dly_freeze": 1, "drive_bits": 5,
           "drive_decimate": 8, "drive_drive": 16, "drive_mode": 3, "gate_chop": 1,
           "gate_chop_period": 17, "voc_dry_level": 16, "voc_freeze": 1}
 
@@ -69,9 +69,14 @@ class PerfTests(unittest.TestCase):
         sim.run()
 
     def test_model_layout(self):
-        m = perf_model(1 << 3 | 1 << 1, {"cap_active": 0, "cap_mode": 0, "cap_length": 7},
-                       {"s32": 1, "s16": 2, "s4": 8})
-        self.assertEqual(m, {"cap_active": 1, "cap_mode": 1, "cap_length": 8})     # D# wins over C#
+        # keys stack: E (drive boost) + F (bitcrush) + B (chop, synced 1/16)
+        m = perf_model(1 << 4 | 1 << 5 | 1 << 11,
+                       {"drive_drive": 256, "drive_mode": 0, "gate_chop": 0, "gate_chop_period": 9},
+                       {"s32": 1, "s16": 2})
+        self.assertEqual(m, {"drive_drive": 65535, "drive_mode": 3, "gate_chop": 1,
+                             "gate_chop_period": 2})
+        for k in (1, 2, 3):                   # C# D D# free (stutter removed)
+            self.assertNotIn(k, ACTIONS)
         self.assertEqual(perf_model(1 << 7, {"voc_dry_level": 16384}, {})["voc_dry_level"], 0)
         self.assertNotIn(8, ACTIONS)          # G# free (tape stop deferred)
 

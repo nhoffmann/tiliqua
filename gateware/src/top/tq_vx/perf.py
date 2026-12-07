@@ -8,14 +8,12 @@ Key -> action (draft layout; the per-key assignment / depth editor comes
 later). Held keys override the menu value of the parameters listed; release
 returns to the menu value. Several keys stack; for the same parameter the
 higher key wins. Click-free switching comes from the blocks themselves (drive
-mode duck + slews, mix slews, capture crossfades / seam windows, delay
-freeze fades, vocoder freeze holds, gate chop edges).
+mode duck + slews, vocoder level slews, delay freeze fades, vocoder freeze holds, gate chop edges).
 
     key  action                     overrides
     C    delay freeze               dly_freeze = 1
-    C#   stutter 1/16               cap_active = 1, cap_mode = stutter, cap_length = 1/16
-    D    stutter 1/32               cap_active = 1, cap_mode = stutter, cap_length = 1/32
-    D#   reverse (one beat)         cap_active = 1, cap_mode = reverse, cap_length = 1/4
+    C# D D#  (free: stutter 1/16, 1/32, reverse; capture buffer removed for
+             FPGA space, 2026-12-07)
     E    distortion boost           drive_drive = x256 (+48 dB)
     F    bitcrush                   drive_mode = crush, drive_bits = 4, drive_decimate = 8
     F#   vocoder band freeze        voc_freeze = 1
@@ -27,8 +25,8 @@ freeze fades, vocoder freeze holds, gate chop edges).
 
 Synced lengths: ``PerfClock`` counts samples between MIDI clock ticks (24 per
 quarter note); 1/16 = 6 ticks. Without clock for over a second (or before the
-first two ticks) the lengths fall back to the menu's ``cap_length`` /
-``gate_chop_period`` (1/16) and half / four times that.
+first two ticks) the lengths fall back to the menu's ``gate_chop_period`` (1/16) and half
+that.
 """
 
 from amaranth import *
@@ -39,7 +37,6 @@ from tiliqua.midi.types import Status
 
 from top.tq_vx.drive import CRUSH
 
-STUTTER, REVERSE = 0, 1
 CLOCK_TIMEOUT = 48000          # samples without a clock tick -> free running
 PERIOD_BITS = 16               # samples per clock tick (>= 1.3 BPM ... fine)
 
@@ -71,34 +68,28 @@ class PerfClock(wiring.Component):
 
 
 S16_MAX = (1 << 17) - 1         # gate_chop_period width
-S4_MAX = (1 << 20) - 1          # cap_length width (the capture clamps to its buffer)
 
 
 def sync_lengths(m, period, valid, menu16):
-    """{"s32", "s16", "s4"} in samples: from the clock (1/16 = 6 ticks), else
+    """{"s32", "s16"} in samples: from the clock (1/16 = 6 ticks), else
     from the menu 1/16 (``gate_chop_period``)."""
     p16 = Signal(unsigned(20), name="sync_p16")
     m.d.comb += p16.eq(Mux(valid, (period << 2) + (period << 1), menu16))
     s16 = Signal(unsigned(17), name="sync_s16")
-    s4 = Signal(unsigned(20), name="sync_s4")
-    m.d.comb += [s16.eq(Mux(p16 > S16_MAX, S16_MAX, p16)),
-                 s4.eq(Mux(p16 > (S4_MAX >> 2), S4_MAX, p16 << 2))]
-    return {"s32": s16 >> 1, "s16": s16, "s4": s4}
+    m.d.comb += s16.eq(Mux(p16 > S16_MAX, S16_MAX, p16))
+    return {"s32": s16 >> 1, "s16": s16}
 
 
 def sync_lengths_model(period, valid, menu16):
     p16 = 6 * period if valid else menu16
     s16 = min(p16, S16_MAX)
-    return {"s32": s16 >> 1, "s16": s16, "s4": S4_MAX if p16 > (S4_MAX >> 2) else p16 << 2}
+    return {"s32": s16 >> 1, "s16": s16}
 
 
 # key index (note % 12) -> list of (param name, value); value may be a callable
 # taking the sync lengths dict
 ACTIONS = {
     0: [("dly_freeze", 1)],
-    1: [("cap_active", 1), ("cap_mode", STUTTER), ("cap_length", "s16")],
-    2: [("cap_active", 1), ("cap_mode", STUTTER), ("cap_length", "s32")],
-    3: [("cap_active", 1), ("cap_mode", REVERSE), ("cap_length", "s4")],
     4: [("drive_drive", 65535)],
     5: [("drive_mode", CRUSH), ("drive_bits", 4), ("drive_decimate", 8)],
     6: [("voc_freeze", 1)],
@@ -112,7 +103,7 @@ def overridden_params():
 
 
 def apply_overrides(m, keys, base, lengths):
-    """``base``: {param: menu value signal}; ``lengths``: {"s32", "s16", "s4"}.
+    """``base``: {param: menu value signal}; ``lengths``: {"s32", "s16"}.
     Returns {param: effective value} (comb). Higher keys win."""
     out = {}
     for p, sig in base.items():

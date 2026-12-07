@@ -20,8 +20,10 @@ Per voice and sample:
 5. Sub: square one octave down, gentle one-pole low-pass (``y += (x - y) / 2``).
 6. Noise: one 32-bit Galois LFSR shared by all voices, advanced once per frame,
    one-pole low-pass (spectral tilt).
-7. Mixer: saw / 2 + pulse / 2 + sub * sub_gain + noise * noise_gain, saturated
-   at the 18-bit range (+-4.0; the full mix peaks at +-2.67).
+7. Mixer: saw / 2 + pulse * 0.42 + sub * sub_gain + noise * noise_gain, saturated
+   at the 18-bit range (+-4.0; the full mix peaks at +-2.67). Pulse weight
+   ``1/2 - 1/16 - 1/64`` (-1.5 dB): the KR-106 pulse is 1.5 dB under its saw
+   (open filter, E5; docs/KR106_COMPARISON.md, 2026-12-04).
 """
 
 ONE = 1 << 15                 # 1.0 in 15-bit fixed point
@@ -120,7 +122,7 @@ class OscModel:
         if saw_en:
             acc += saw >> 1
         if pulse_en:
-            acc += pulse >> 1
+            acc += (pulse >> 1) - (pulse >> 4) - (pulse >> 6)
         acc += (self.sub_lp[v] * (sub_gain >> 1)) >> 15
         acc += (self.noise_lp * (noise_gain >> 1)) >> 15
         return max(-OUT_SAT, min(OUT_SAT, acc))

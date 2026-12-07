@@ -21,6 +21,10 @@ pub fn registers(level: u16, drive: u16) -> (u16, u16) {
     let g = 1.0 + (DRIVE_MAX - 1.0) * d * d;
     let pre = (4.0 * l * l * g).min(PRE_MAX);
     let pre_raw = ((pre * 8192.0 + 0.5) as u32).min(32767) as u16;
-    let post_raw = ((65536.0 / g.sqrt() + 0.5) as u32).min(65535) as u16;
+    // micromath's sqrt is off by up to 6 % (0.5 dB); one Newton step makes it exact
+    // to f32 rounding, as `juno_output.registers` (math.sqrt)
+    let s0 = g.sqrt();
+    let s = 0.5 * (s0 + g / s0);
+    let post_raw = ((65536.0 / s + 0.5) as u32).min(65535) as u16;
     (pre_raw, post_raw)
 }

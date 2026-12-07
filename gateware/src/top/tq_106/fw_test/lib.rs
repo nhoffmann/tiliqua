@@ -15,6 +15,8 @@ mod test_preset;
 mod test_factory;
 #[cfg(test)]
 mod test_bank;
+#[cfg(test)]
+mod test_mathlib;
 
 /// Factory banks for the tests. The bank is global state (`bank::install`), so
 /// every test that depends on it runs inside `testbank::with` (one at a time).

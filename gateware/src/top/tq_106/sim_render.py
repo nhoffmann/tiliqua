@@ -34,7 +34,7 @@ from tiliqua.test import stream
 from top.tq_106.juno_core import JunoCore
 from top.tq_106.juno_lfo import pw_knob_to_point
 from top.tq_106.juno_voice import MultiADSR, MultiLadder, PitchToInc
-from top.tq_106.ladder_model import KBD_REF_NOTE, res_knob_to_reg
+from top.tq_106.ladder_model import KBD_REF_NOTE, res_knob_to_reg, res_cutoff_shift
 from top.tq_106.adsr_model import attack_inc_for_time, eps_for_time
 from top.tq_106.juno_glide import DETUNE_BITS, glide_coef
 
@@ -180,6 +180,7 @@ def prepare(notes, seconds, params=None):
     events = []
     for n in notes:
         base = (cutoff_base(params.cutoff, params.kbd, n.note, params.bend_vcf)
+                + res_cutoff_shift(res_knob_to_reg(params.res)) / 32768   # fw main.rs
                 + variance_cutoff(params, n.voice))
         on = (int(n.on_s * FS), n.voice, 1,
               _raw(n.note, PitchToInc.PitchSQ),

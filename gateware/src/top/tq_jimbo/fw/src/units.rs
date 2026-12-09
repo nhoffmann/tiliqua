@@ -15,7 +15,7 @@ use heapless::String;
 use opts::OptionTrait;
 
 use crate::options::Page;
-use crate::{env, glide, lfo};
+use crate::{env, glide, lfo, vcf};
 
 pub type Text = String<32>;
 
@@ -47,7 +47,8 @@ pub fn label(page: Page, name: &str) -> &str {
         (_, "saw") => "SAW",
         (_, "sub") => "SUB",
         (_, "noise") => "NOISE",
-        (_, "trig") => "TRIG",
+        (_, "hpf") => "HPF",
+        (_, "reso") => "RES",
         (_, "attack") => "ATTACK",
         (_, "decay") => "DECAY",
         (_, "sustain") => "SUSTAIN",
@@ -81,16 +82,13 @@ pub fn long_name(page: Page, name: &str) -> &str {
         (Page::Dco, "saw") => "SAW",
         (Page::Dco, "sub") => "SUB LEVEL",
         (Page::Dco, "noise") => "NOISE LEVEL",
-        (Page::Vcf, "cutoff") => "CUTOFF CV",
+        (Page::Vcf, "hpf") => "HIGH-PASS",
+        (Page::Vcf, "cutoff") => "CUTOFF",
+        (Page::Vcf, "reso") => "RESONANCE",
         (Page::Vcf, "env-pol") => "ENV POLARITY",
         (Page::Vcf, "env-amt") => "ENV AMOUNT",
         (Page::Vcf, "lfo") => "LFO > CUTOFF",
         (Page::Vcf, "kbd-track") => "KEY TRACKING",
-        (Page::Vcf, "trig") => "ENV TRIGGER",
-        (Page::Fenv, "attack") => "FILTER ATTACK",
-        (Page::Fenv, "decay") => "FILTER DECAY",
-        (Page::Fenv, "sustain") => "FILTER SUSTAIN",
-        (Page::Fenv, "release") => "FILTER RELEASE",
         (Page::Env, "vca-mode") => "VCA MODE",
         (Page::Env, "attack") => "AMP ATTACK",
         (Page::Env, "decay") => "AMP DECAY",
@@ -109,8 +107,6 @@ pub fn long_name(page: Page, name: &str) -> &str {
         (Page::CvIn, "amt3") => "IN 3 AMOUNT",
         (Page::CvOut, "out0") => "OUT 0 SOURCE",
         (Page::CvOut, "out1") => "OUT 1 SOURCE",
-        (Page::CvOut, "route") => "AUDIO ROUTING",
-        (Page::CvOut, "scale") => "FILTER CV SCALE",
         (Page::Misc, "cc-highlight") => "SHOW CC",
         (Page::Misc, "midi-ch") => "MIDI CHANNEL",
         (Page::Misc, "usb-host") => "USB HOST",
@@ -220,26 +216,30 @@ pub fn value_text(page: Page, opt: &dyn OptionTrait) -> Text {
         // pulse duty: 50 % (square) .. 26.4 % (dco.rs)
         (Page::Dco, "pw") => { let _ = write!(t, "{:.0} % duty", 50.0 - 23.6 * x); }
         (Page::Dco, "sub") | (Page::Dco, "noise") => percent(&mut t, x),
-        // linear around the centre: +-5 octaves (main.rs); volts follow the CV scale
-        (Page::Vcf, "cutoff") => signed(&mut t, (x - 0.5) * 10.0, 2, "oct"),
-        // full envelope x 1.0 = 10 octaves (jimbo_fcv)
-        (Page::Vcf, "env-amt") => { let _ = write!(t, "{:.1} oct", x * 10.0); }
+        // Juno-106 slider curve, 20 Hz x 2^(10 c) (vcf.rs, ladder_model.cutoff_hz);
+        // without keyboard tracking / envelope
+        (Page::Vcf, "cutoff") => {
+            let c = vcf::cutoff_knob_to_c(k).clamp(0, 32767) as f32 / 32768.0;
+            let hz = 20.0 * micromath::F32Ext::powf(2.0f32, c * 10.0);
+            let _ = if hz < 1000.0 { write!(t, "{hz:.0} Hz") } else { write!(t, "{:.1} kHz", hz / 1000.0) };
+        }
+        (Page::Vcf, "reso") => percent(&mut t, x),
+        // full envelope x amount 1.0 ~ 1.4 x 10 octaves (ladder_model, KR-106 range)
+        (Page::Vcf, "env-amt") => { let _ = write!(t, "{:.1} oct", x * 14.07); }
         (Page::Vcf, "lfo") => {
             let _ = write!(t, "+-{:.2} oct", f32::from(lfo::vcf_depth(k)) / 32768.0 * 10.0);
         }
         (Page::Vcf, "kbd-track") => percent(&mut t, x),
-        (Page::Fenv, "attack") | (Page::Env, "attack") => seconds(&mut t, env::knob_to_time(k, &env::ATTACK_S)),
-        (Page::Fenv, "decay") | (Page::Env, "decay") => seconds(&mut t, env::knob_to_time(k, &env::DECAY_S)),
-        (Page::Fenv, "release") | (Page::Env, "release") => seconds(&mut t, env::knob_to_time(k, &env::RELEASE_S)),
-        (Page::Fenv, "sustain") | (Page::Env, "sustain") => percent(&mut t, x),
+        (Page::Env, "attack") => seconds(&mut t, env::knob_to_time(k, &env::ATTACK_S)),
+        (Page::Env, "decay") => seconds(&mut t, env::knob_to_time(k, &env::DECAY_S)),
+        (Page::Env, "release") => seconds(&mut t, env::knob_to_time(k, &env::RELEASE_S)),
+        (Page::Env, "sustain") => percent(&mut t, x),
         // output level: gain 4 k^2 (out.rs, 0.45 = default); drive: 1 + 7 d^2
         (Page::Fx, "level") => db(&mut t, 4.0 * x * x),
         (Page::Fx, "drive") => {
             if k == 0 { let _ = t.push_str("off"); } else { db(&mut t, 1.0 + 7.0 * x * x); }
         }
         // bipolar -1..1
-        // 0..2 V per octave
-        (Page::CvOut, "scale") => { let _ = write!(t, "{:.2} V/oct", opt.percent() * 2.0); }
         _ => {
             for c in opt.value().chars() {
                 let _ = t.push(c.to_ascii_uppercase());

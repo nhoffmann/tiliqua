@@ -11,7 +11,7 @@
 //   JUNO_MIDI        text file, one event per line: `<ms> <byte> [<byte> ...]`
 //                    (decimal or 0x hex). Times are relative to the start mark.
 //   JUNO_AUDIO_OUT   WAV path for out2 / out3, recorded from the start mark.
-//   JUNO_CV_OUT      optional WAV path for out0 / out1 (CV outputs: filter CV, LFO;
+//   JUNO_CV_OUT      optional WAV path for out0 / out1 (CV outputs, e.g. LFO, env;
 //                    raw codec samples, 4000 per volt), recorded the same way.
 //   JUNO_DURATION_MS length of the recording / MIDI script after the start mark.
 //   JUNO_START_DELAY_MS  start mark = firmware boot message + this delay (default 300).
@@ -99,7 +99,7 @@ int main(int argc, char** argv) {
         printf("sim_jimbo: %zu MIDI events from %s\n", midi.size(), midi_path);
     }
 
-    // ps; extended once the start mark is known. SIM_TIME_MS: sim_ui (13 menu pages)
+    // ps; extended once the start mark is known. SIM_TIME_MS: sim_ui (12 menu pages)
     const char *sim_ms_env = getenv("SIM_TIME_MS");
     uint64_t sim_time = (uint64_t)((sim_ms_env ? atof(sim_ms_env) : 5000.0) * 1e9);
     if (scripted) sim_time = 60000e9;   // boot timeout

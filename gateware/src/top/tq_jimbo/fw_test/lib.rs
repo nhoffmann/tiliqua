@@ -26,6 +26,8 @@ pub mod lfo;
 #[allow(unused_imports)]
 #[path = "../fw/src/glide.rs"]
 pub mod glide;
+#[path = "../fw/src/vcf.rs"]
+pub mod vcf;
 
 #[cfg(test)]
 mod test_preset;
@@ -99,7 +101,7 @@ pub mod testbank {
 /// Pages drawn as panel columns (mirrors `panel::is_panel_page`; panel.rs needs
 /// the graphics crates and is not compiled here).
 #[cfg(test)]
-pub fn panel_pages() -> [options::Page; 8] {
+pub fn panel_pages() -> [options::Page; 7] {
     use options::Page::*;
-    [Perf, Voice, Lfo, Dco, Vcf, Fenv, Env, Fx]
+    [Perf, Voice, Lfo, Dco, Vcf, Env, Fx]
 }

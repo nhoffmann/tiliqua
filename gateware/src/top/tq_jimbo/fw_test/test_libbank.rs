@@ -133,12 +133,12 @@ fn synthetic_bank_parses_and_applies() {
     assert_eq!(p.name, "LIB 7");
     let mut o = Opts::default();
     o.dco.noise.value = 12345;                  // not in the patch: back to default
-    o.cv.scale.value = 777;                     // system option: untouched
+    o.cv_in.amt2.value = 777;                   // system option: untouched
     libbank::apply(&mut o, &p);
     assert_eq!(o.voice.assign.value(), "unison");
     assert_eq!(o.voice.porta.value, 2100);
     assert_eq!(o.dco.noise.value, 0);
-    assert_eq!(o.cv.scale.value, 777);
+    assert_eq!(o.cv_in.amt2.value, 777);
     assert!(b.patch(100).is_none());
 }
 
@@ -221,7 +221,8 @@ fn bank_from_the_host_tool_loads() {
     assert_eq!(bass.voice.assign.value().as_str(), "unison");
     assert_eq!(bass.dco.range.value().as_str(), "16'");
     assert_eq!(bass.dco.sub.value, 26214);                   // 0.8 x 32768
-    assert_eq!(bass.vcf.cutoff.value, 13107);                // 0.4
+    assert_eq!(bass.vcf.cutoff.value, 8192);                 // 0.25
+    assert_eq!(bass.vcf.hpf.value().as_str(), "boost");
     let strings = load(2);
     assert_eq!(strings.effect.chorus.value().as_str(), "I+II");
     assert_eq!(strings.dco.pwm_mode.value().as_str(), "lfo");

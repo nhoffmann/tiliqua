@@ -28,7 +28,7 @@ subprocess calls at runtime:
   ``sim_pages`` firmware (``firmware_sim.bin``, built next to ``firmware.bin``).
 - the simulator binary: not run by ``sim.py``; started here under a pty
   (line-buffered UART log), stopped after the last page. The harness ends after
-  5 s simulated time by default; the page run sets ``SIM_TIME_MS`` (boot + 13
+  5 s simulated time by default; the page run sets ``SIM_TIME_MS`` (boot + 12
   pages x 400 ms).
 """
 
@@ -123,7 +123,7 @@ def capture(binary, out, full=False, log=False):
         os.remove(link)
     os.symlink(os.path.join(GATEWARE, "build"), link)
 
-    # 13 menu pages x 400 ms + boot need more than the harness's default 5 s;
+    # 12 menu pages x 400 ms + boot need more than the harness's default 5 s;
     # the sim_stack run (log) keeps its 5 s script
     env = dict(os.environ)
     if not log:

@@ -13,7 +13,6 @@ pub enum Page {
     Lfo,
     Dco,
     Vcf,
-    Fenv,
     Env,
     Fx,
     CvIn,
@@ -43,6 +42,20 @@ pub enum DcoRange {
     Ft4 = 2,
 }
 
+// Juno HPF positions (JunoFx): bass boost, flat, 240 Hz, 720 Hz.
+#[repr(u8)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
+#[strum(serialize_all = "kebab-case")]
+pub enum HpfMode {
+    Boost = 0,
+    #[default]
+    Flat = 1,
+    #[strum(serialize = "240hz")]
+    Hz240 = 2,
+    #[strum(serialize = "720hz")]
+    Hz720 = 3,
+}
+
 // Juno chorus (JunoFx): off, I, II, I+II.
 #[repr(u8)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
@@ -68,6 +81,7 @@ pub enum CvTarget {
     Pitch,
     Cutoff,
     Pw,
+    Reso,
     EnvAmt,
     LfoRate,
     Vibrato,
@@ -88,29 +102,6 @@ pub enum CvOutSrc {
     Env = 2,
     Gate = 3,
     Pitch = 4,
-    // TQ-Jimbo: filter CV (to the external filter's cutoff) and filter envelope (0..8 V)
-    Fcv = 5,
-    Fenv = 6,
-}
-
-// Filter envelope trigger: every new note restarts the attack, or only the first
-// note after all keys are up (jimbo_fcv.FilterGate).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
-#[strum(serialize_all = "kebab-case")]
-pub enum FenvTrig {
-    #[default]
-    Retrig,
-    Legato,
-}
-
-// Audio routing: A `direct` = chorus -> out2 / out3 -> external filter; B `loop` =
-// insert loop: dry mono mix on out0 -> external filter -> in0 -> chorus -> out2 / out3.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
-#[strum(serialize_all = "kebab-case")]
-pub enum Routing {
-    #[default]
-    Direct,
-    Loop,
 }
 
 // Key assign: poly (6 voices) or unison (all voices on the last note, legato).
@@ -287,8 +278,7 @@ int_params!(LevelParams<u16>      { step: 2048, min: 0, max: 32768, format: IntF
 int_params!(PwParams<u16>         { step: 2048, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
 int_params!(CutoffParams<u16>     { step: 512, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
 int_params!(EnvAmtParams<u16>     { step: 1024, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
-// filter CV scale, volts per octave (16384 = 1.00 V/oct)
-int_params!(FcvScaleParams<u16>   { step: 164, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 16384, precision: 2, suffix: "" } });
+int_params!(ResoParams<u16>       { step: 2048, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
 int_params!(KbdTrackParams<u16>   { step: 2048, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
 // ADSR times: knob = Juno-106 slider / 127 (fw env.rs maps it to KR-106-measured times)
 int_params!(AdsrTimeParams<u16>  { step: 1024, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
@@ -359,8 +349,7 @@ pub struct VoiceOpts {
 
 // Juno LFO (JunoLfo): one global triangle LFO with delay (fade-in after a new
 // note). Knobs = Juno-106 sliders, KR-106-measured curves (fw lfo.rs).
-// Pages and option order follow the Juno-106 panel: LFO, DCO, VCF (no resonance /
-// HPF in TQ-Jimbo: filtering is external),
+// Pages and option order follow the Juno-106 panel: LFO, DCO, VCF (incl. HPF),
 // ENV (VCA mode + ADSR), FX (chorus, output level, drive).
 #[derive(OptionPage, Clone)]
 pub struct LfoOpts {
@@ -394,13 +383,16 @@ pub struct DcoOpts {
     pub noise: IntOption<LevelParams>,
 }
 
-// Filter CV (TQ-Jimbo, external filter; page FCV): cutoff = offset, linear (0.5 =
-// 0 V, 0 / 1 = -5 / +5 octaves), + filter envelope x amount, LFO, keyboard tracking
-// (last note, relative to C4), bend / mod wheel (VOICE page), CV in (cutoff target).
+// Juno-style VCF: exponential cutoff (20 Hz .. 20.5 kHz); the cutoff knob behaves like
+// the Juno-106 VCF FREQ slider (fw vcf.rs). Keyboard tracking relative to C4.
 #[derive(OptionPage, Clone)]
 pub struct VcfOpts {
-    #[option(16384)]
+    #[option]
+    pub hpf: EnumOption<HpfMode>,
+    #[option(11469)]
     pub cutoff: IntOption<CutoffParams>,
+    #[option(16384)]
+    pub reso: IntOption<ResoParams>,
     #[option]
     pub env_pol: EnumOption<EnvPolarity>,
     #[option(19661)]
@@ -409,21 +401,6 @@ pub struct VcfOpts {
     pub lfo: IntOption<LevelParams>,
     #[option(16384)]
     pub kbd_track: IntOption<KbdTrackParams>,
-    #[option]
-    pub trig: EnumOption<FenvTrig>,
-}
-
-// Filter envelope (page FENV): Juno-106 envelope curves, own A / D / S / R.
-#[derive(OptionPage, Clone)]
-pub struct FenvOpts {
-    #[option(0)]
-    pub attack: IntOption<AdsrTimeParams>,
-    #[option(8192)]
-    pub decay: IntOption<AdsrTimeParams>,
-    #[option(16384)]
-    pub sustain: IntOption<AdsrLevelParams>,
-    #[option(6554)]
-    pub release: IntOption<AdsrTimeParams>,
 }
 
 // Output stage (juno_output / fw out.rs): level (clean up to ~5 V, soft limiter
@@ -474,18 +451,14 @@ pub struct CvInOpts {
     pub amt3: IntOption<CvAmtParams>,
 }
 
-// CV outputs out0 / out1, audio routing (direct / insert loop) and the filter CV
-// scale (page CV OUT).
+// CV outputs out0 / out1 (page CV OUT): e.g. env (last-played voice) to the
+// external filter's cutoff, LFO to its pan / resonance.
 #[derive(OptionPage, Clone)]
 pub struct CvOutOpts {
-    #[option(CvOutSrc::Fcv)]
-    pub out0: EnumOption<CvOutSrc>,
     #[option(CvOutSrc::Lfo)]
+    pub out0: EnumOption<CvOutSrc>,
+    #[option(CvOutSrc::Env)]
     pub out1: EnumOption<CvOutSrc>,
-    #[option]
-    pub route: EnumOption<Routing>,
-    #[option(16384)]
-    pub scale: IntOption<FcvScaleParams>,
 }
 
 // Performance page (perf.rs): six slots, each showing one sound parameter
@@ -498,7 +471,7 @@ pub struct PerfOpts {
     pub p1: EnumOption<PerfParam>,
     #[option(PerfParam::EnvAmt)]
     pub p2: EnumOption<PerfParam>,
-    #[option(PerfParam::FenvDecay)]
+    #[option(PerfParam::EnvDecay)]
     pub p3: EnumOption<PerfParam>,
     #[option(PerfParam::EnvRelease)]
     pub p4: EnumOption<PerfParam>,
@@ -547,8 +520,6 @@ pub struct Opts {
     pub dco: DcoOpts,
     #[page(Page::Vcf)]
     pub vcf: VcfOpts,
-    #[page(Page::Fenv)]
-    pub fenv: FenvOpts,
     #[page(Page::Env)]
     pub adsr: AdsrOpts,
     #[page(Page::Fx)]

@@ -143,7 +143,7 @@ fn perf_target_mut_edits_the_patch_option() {
 #[test]
 fn perf_page_defaults_and_not_in_presets() {
     let o = Opts::default();
-    assert_eq!(perf::slots(&o), [PerfParam::Cutoff, PerfParam::EnvAmt, PerfParam::FenvDecay,
+    assert_eq!(perf::slots(&o), [PerfParam::Cutoff, PerfParam::EnvAmt, PerfParam::EnvDecay,
                                  PerfParam::EnvRelease, PerfParam::LfoRate, PerfParam::Chorus]);
     // slot assignments are system options: not among the patch options
     let perf_keys: Vec<u32> = o.perf.options().iter().map(|x| x.key().value()).collect();
@@ -205,10 +205,13 @@ fn val(page: Page, f: impl Fn(&mut Opts) -> &mut dyn OptionTrait, raw_ticks: i32
 #[test]
 fn units_match_the_curves() {
     // defaults
-    assert_eq!(val(Page::Vcf, |o| &mut o.vcf.cutoff, 0), "0.00 oct");
-    assert_eq!(val(Page::Vcf, |o| &mut o.vcf.cutoff, 64), "+5.00 oct");
-    assert_eq!(val(Page::Vcf, |o| &mut o.vcf.cutoff, -32), "-5.00 oct");
-    assert_eq!(val(Page::Vcf, |o| &mut o.vcf.env_amt, 0), "6.0 oct");
+    // cutoff: Juno-106 slider curve (vcf.rs); default 0.35 = slider 44.5
+    assert_eq!(val(Page::Vcf, |o| &mut o.vcf.cutoff, 0), "178 Hz");
+    assert_eq!(val(Page::Vcf, |o| &mut o.vcf.cutoff, 64), "20.5 kHz");    // clamped at 10 octaves
+    assert_eq!(val(Page::Vcf, |o| &mut o.vcf.cutoff, -22), "20 Hz");      // slider < 16: clamped
+    assert_eq!(val(Page::Vcf, |o| &mut o.vcf.env_amt, 0), "8.4 oct");     // 0.6 x 14.07 (KR-106 range)
+    assert_eq!(val(Page::Vcf, |o| &mut o.vcf.reso, 0), "50 %");
+    assert_eq!(val(Page::Vcf, |o| &mut o.vcf.hpf, 0), "FLAT");
     assert_eq!(val(Page::Vcf, |o| &mut o.vcf.kbd_track, 0), "50 %");
     assert_eq!(val(Page::Voice, |o| &mut o.voice.porta, 0), "off");
     assert_eq!(val(Page::Voice, |o| &mut o.voice.bend, 0), "2 st");
@@ -228,7 +231,6 @@ fn units_match_the_curves() {
     assert_eq!(val(Page::CvIn, |o| &mut o.cv_in.amt0, 0), "+100 %");
     assert_eq!(val(Page::CvIn, |o| &mut o.cv_in.amt0, -32), "0 %");
     assert_eq!(val(Page::CvIn, |o| &mut o.cv_in.amt0, -64), "-100 %");
-    assert_eq!(val(Page::CvOut, |o| &mut o.cv.scale, 0), "1.00 V/oct");
     // enums: plain value, upper case
     assert_eq!(val(Page::Dco, |o| &mut o.dco.range, 0), "8'");
     assert_eq!(val(Page::Misc, |o| &mut o.misc.menu, 0), "4 S");

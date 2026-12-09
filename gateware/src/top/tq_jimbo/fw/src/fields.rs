@@ -69,8 +69,7 @@ pub fn section(page: &str) -> &'static str {
         "voice" => "voice",
         "lfo" => "lfo",
         "dco" => "dco",
-        "vcf" => "fcv",
-        "fenv" => "fenv",
+        "vcf" => "vcf",
         "adsr" => "env",
         "effect" => "fx",
         _ => "?",
@@ -86,10 +85,8 @@ pub const FIELD_CC: [Option<u8>; crate::preset::N_FIELDS] = [
     Some(24), Some(25), Some(46),
     // dco: range, lfo, pw, pwm-mode, pulse, saw, sub, noise
     Some(15), Some(22), Some(19), Some(16), Some(18), Some(17), Some(20), Some(21),
-    // fcv: cutoff, env-pol, env-amt, lfo, kbd-track, trig
-    Some(26), Some(28), Some(27), Some(34), Some(29), Some(47),
-    // fenv: attack, decay, sustain, release
-    Some(48), Some(49), Some(50), Some(51),
+    // vcf: hpf, cutoff, reso, env-pol, env-amt, lfo, kbd-track
+    Some(36), Some(26), Some(23), Some(28), Some(27), Some(34), Some(29),
     // env: vca-mode, attack, decay, sustain, release
     Some(35), Some(30), Some(31), Some(32), Some(33),
     // fx: chorus, level, drive

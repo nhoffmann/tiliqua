@@ -19,15 +19,13 @@ use crate::options::{Opts, Page};
 pub enum PerfParam {
     #[default]
     Off,
-    // filter CV / filter envelope
+    // VCF / HPF
     Cutoff,
+    Reso,
     EnvAmt,
-    FcvLfo,
+    VcfLfo,
     KbdTrack,
-    FenvAttack,
-    FenvDecay,
-    FenvSustain,
-    FenvRelease,
+    Hpf,
     // amp envelope
     EnvAttack,
     EnvDecay,
@@ -55,8 +53,7 @@ pub fn page(p: PerfParam) -> Page {
     use PerfParam::*;
     match p {
         Off => Page::Perf,
-        Cutoff | EnvAmt | FcvLfo | KbdTrack => Page::Vcf,
-        FenvAttack | FenvDecay | FenvSustain | FenvRelease => Page::Fenv,
+        Cutoff | Reso | EnvAmt | VcfLfo | KbdTrack | Hpf => Page::Vcf,
         EnvAttack | EnvDecay | EnvSustain | EnvRelease => Page::Env,
         LfoRate | LfoDelay => Page::Lfo,
         Vibrato | Pw | Sub | Noise | Range => Page::Dco,
@@ -72,13 +69,11 @@ macro_rules! targets {
         match $p {
             Off => None,
             Cutoff => Some($($r)* o.vcf.cutoff),
+            Reso => Some($($r)* o.vcf.reso),
             EnvAmt => Some($($r)* o.vcf.env_amt),
-            FcvLfo => Some($($r)* o.vcf.lfo),
+            VcfLfo => Some($($r)* o.vcf.lfo),
             KbdTrack => Some($($r)* o.vcf.kbd_track),
-            FenvAttack => Some($($r)* o.fenv.attack),
-            FenvDecay => Some($($r)* o.fenv.decay),
-            FenvSustain => Some($($r)* o.fenv.sustain),
-            FenvRelease => Some($($r)* o.fenv.release),
+            Hpf => Some($($r)* o.vcf.hpf),
             EnvAttack => Some($($r)* o.adsr.attack),
             EnvDecay => Some($($r)* o.adsr.decay),
             EnvSustain => Some($($r)* o.adsr.sustain),

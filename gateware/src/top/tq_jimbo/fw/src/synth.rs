@@ -33,9 +33,9 @@ impl Synth {
         ]
     }
 
-    /// Chorus (0 off, 1 I, 2 II, 3 I+II).
-    pub fn set_fx(&mut self, chorus: u8)  {
-        self.registers.fx().write(|w| unsafe { w.chorus().bits(chorus) } );
+    /// HPF position (0 boost, 1 flat, 2 240 Hz, 3 720 Hz) and chorus (0 off, 1 I, 2 II, 3 I+II).
+    pub fn set_fx(&mut self, hpf: u8, chorus: u8)  {
+        self.registers.fx().write(|w| unsafe { w.hpf().bits(hpf).chorus().bits(chorus) } );
     }
 
     /// Output pre-gain (level x drive) * 8192 (gateware: `drive << 2`, SQ(3,15)).
@@ -48,37 +48,27 @@ impl Synth {
         self.registers.out_gain().write(|w| unsafe { w.value().bits(value) } );
     }
 
+    pub fn set_reso(&mut self, value: u16)  {
+        self.registers.reso().write(|w| unsafe { w.value().bits(value) } );
+    }
+
     /// Envelope -> cutoff amount, bipolar (i16: -32768..32767 = -1.0..1.0).
     pub fn set_env_amt(&mut self, value: i16)  {
         self.registers.env_amt().write(|w| unsafe { w.value().bits(value as u16) } );
     }
 
-    /// Filter CV base (TQ-Jimbo): normalized octaves (i16: 32768 = 10 octaves), 0 = 0 V.
-    pub fn set_fcv_base(&mut self, value: i16)  {
-        self.registers.fcv_base().write(|w| unsafe { w.value().bits(value as u16) } );
-    }
-
-    /// Filter CV gain, Q2.14 output counts per normalized unit (20000 = 1 V/oct).
-    pub fn set_fcv_gain(&mut self, value: i16)  {
-        self.registers.fcv_gain().write(|w| unsafe { w.value().bits(value as u16) } );
-    }
-
-    /// Filter envelope: attack increment, decay / release eps, sustain UQ(0,16).
-    pub fn set_fenv(&mut self, attack: u32, decay: u32, sustain: u16, release: u32)  {
-        self.registers.fenv_attack().write(|w| unsafe { w.value().bits(attack) } );
-        self.registers.fenv_decay().write(|w| unsafe { w.value().bits(decay) } );
-        self.registers.fenv_sustain().write(|w| unsafe { w.value().bits(sustain) } );
-        self.registers.fenv_release().write(|w| unsafe { w.value().bits(release) } );
-    }
-
-    /// Filter envelope trigger (legato) and routing B (insert loop).
-    pub fn set_fcv_cfg(&mut self, legato: bool, route_b: bool)  {
-        self.registers.fcv_cfg().write(|w| w.legato().bit(legato).route_b().bit(route_b));
-    }
-
-    /// Note of the last-played voice (filter keyboard tracking).
-    pub fn fcv_note(&self) -> u8 {
-        self.registers.fcv_note().read().note().bits()
+    /// Per-voice cutoff base in normalized octaves (i16: 32768 = 1.0 = 10 octaves).
+    pub fn set_cutoff_base(&mut self, voice: usize, value: i16)  {
+        let v = value as u16;
+        match voice {
+            0 => { self.registers.cutoff_base0().write(|w| unsafe { w.value().bits(v) } ); }
+            1 => { self.registers.cutoff_base1().write(|w| unsafe { w.value().bits(v) } ); }
+            2 => { self.registers.cutoff_base2().write(|w| unsafe { w.value().bits(v) } ); }
+            3 => { self.registers.cutoff_base3().write(|w| unsafe { w.value().bits(v) } ); }
+            4 => { self.registers.cutoff_base4().write(|w| unsafe { w.value().bits(v) } ); }
+            5 => { self.registers.cutoff_base5().write(|w| unsafe { w.value().bits(v) } ); }
+            _ => {}
+        }
     }
 
     pub fn set_attack_rate(&mut self, value: u32)  {

@@ -38,7 +38,7 @@ const I_SEL: u8 = 15;     // selection, lit LEDs
 
 /// Pages drawn as panel sections (sliders / LED groups in columns).
 pub fn is_panel_page(page: Page) -> bool {
-    matches!(page, Page::Perf | Page::Voice | Page::Lfo | Page::Dco | Page::Vcf | Page::Fenv
+    matches!(page, Page::Perf | Page::Voice | Page::Lfo | Page::Dco | Page::Vcf
                    | Page::Env | Page::Fx)
 }
 
@@ -47,9 +47,9 @@ pub fn is_row_page(page: Page) -> bool {
     matches!(page, Page::Preset | Page::CvIn | Page::CvOut | Page::Misc)
 }
 
-const SECTIONS: [(Page, &str); 13] = [
+const SECTIONS: [(Page, &str); 12] = [
     (Page::Help, "HELP"), (Page::Perf, "PERF"), (Page::Preset, "PRESET"), (Page::Voice, "VOICE"),
-    (Page::Lfo, "LFO"), (Page::Dco, "DCO"), (Page::Vcf, "FCV"), (Page::Fenv, "FENV"),
+    (Page::Lfo, "LFO"), (Page::Dco, "DCO"), (Page::Vcf, "VCF"),
     (Page::Env, "ENV"), (Page::Fx, "FX"), (Page::CvIn, "CV IN"), (Page::CvOut, "CV OUT"),
     (Page::Misc, "MISC"),
 ];
@@ -62,7 +62,7 @@ fn led_labels(name: &str) -> &'static [&'static str] {
         "assign" => &["poly", "uni"],
         "pwm-mode" => &["man", "lfo"],
         "env-pol" => &["+", "-"],
-        "trig" => &["retrig", "legato"],
+        "hpf" => &["0", "1", "2", "3"],
         "vca-mode" => &["env", "gate"],
         "mode" => &["auto", "man"],
         _ => &[],
@@ -419,7 +419,7 @@ type Row = (&'static str, &'static [(usize, W)]);
 const ON_OFF: W = W::Switch;
 const CV_IN: W = W::Window(120);
 const CV_AMT: W = W::HSlider(220, true);
-const CV_OUT: W = W::Leds(&["off", "lfo", "env", "gate", "pitch", "fcv", "fenv"]);
+const CV_OUT: W = W::Leds(&["off", "lfo", "env", "gate", "pitch"]);
 
 // Option indices follow the struct order in options.rs (PresetOpts, CvInOpts,
 // CvOutOpts, MiscOpts).
@@ -446,8 +446,6 @@ const CV_IN_ROWS: &[Row] = &[
 const CV_OUT_ROWS: &[Row] = &[
     ("OUT 0", &[(0, CV_OUT)]),
     ("OUT 1", &[(1, CV_OUT)]),
-    ("ROUTING", &[(2, W::Leds(&["direct", "loop"]))]),
-    ("V/OCT", &[(3, W::HSlider(220, false))]),
 ];
 const MISC_ROWS: &[Row] = &[
     ("SHOW CC", &[(0, ON_OFF)]),

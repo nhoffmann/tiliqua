@@ -10,7 +10,9 @@ Ingredients (docs/VSM201.md §2.1 / §2.2):
            Traunmueller's Bark formula), resampled to ``n_bands``;
            "measured": the 20 centres measured from Elektor 5/1978 fig. 1.
   filt     "same2": two identical 2nd-order resonators (today's block, cascade
-           -3 dB width = ``bw`` x band spacing); "butter3": 3rd-order
+           -3 dB width = ``bw`` x band spacing); "butter2": 2nd-order
+           Butterworth band-pass (two stagger-tuned sections: today's cycle
+           count); "butter3": 3rd-order
            Butterworth band-pass (6 poles; the VSM fit), -3 dB width = ``bw`` x
            spacing (0.75: neighbours cross at ~-8 dB, as in the figure).
   env_hz   envelope low-pass cut-off after full-wave rectification (today
@@ -101,9 +103,9 @@ def band_sos(c, width_oct, filt):
         q_stage = q_target * np.sqrt(np.sqrt(2) - 1)       # (vocoder.py stores 1 / this)
         row = rbj_bp(c, q_stage)
         return np.vstack([row, row])
-    if filt == "butter3":
+    if filt in ("butter2", "butter3"):
         lo, hi = c * 2 ** (-width_oct / 2), min(c * 2 ** (width_oct / 2), 0.45 * FS)
-        return signal.butter(3, [lo, hi], btype="bandpass", fs=FS, output="sos")
+        return signal.butter(int(filt[-1]), [lo, hi], btype="bandpass", fs=FS, output="sos")
     raise ValueError(filt)
 
 
@@ -205,6 +207,8 @@ def vocode(mod, car, excite_noise_only=False, **kw):
 
 TODAY = dict(layout="log", n_bands=16, filt="same2", bw=1.0, sib=1.0)
 VSM_BANK = dict(layout="bark", filt="butter3", bw=0.75)
+BW2 = 0.66   # butter2 width for the same ~-8 dB neighbour crossing
+BWS = 0.50   # same2 (today's two identical stages) on the bark layout, same crossing
 VSM16 = dict(VSM_BANK, n_bands=16, env_hz=30.0, uv="switch", sib=0.0)
 
 LISTEN = [
@@ -216,6 +220,8 @@ LISTEN = [
     ("f_vsm16", VSM16),
     ("g_vsm16_fill", dict(VSM16, uv="add", fill=0.1)),
     ("h_vsm20", dict(VSM16, n_bands=20)),
+    ("i_vsm16_butter2", dict(VSM16, filt="butter2", bw=BW2)),    # 2 sections: today's cycle count
+    ("j_vsm16_same2", dict(VSM16, filt="same2", bw=BWS)),        # today's filter type, new layout only
 ]
 REF_BANKS = [
     ("today_log16_same2_10ms", dict(layout="log", n_bands=16, filt="same2", bw=1.0)),
@@ -224,6 +230,8 @@ REF_BANKS = [
     ("bark20_butter3_30hz", dict(VSM_BANK, n_bands=20, env_hz=30.0)),
     ("measured20_butter3_30hz", dict(VSM_BANK, layout="measured", n_bands=20, env_hz=30.0)),
     ("measured20_butter3_10ms", dict(VSM_BANK, layout="measured", n_bands=20)),
+    ("bark16_butter2_30hz", dict(VSM_BANK, filt="butter2", bw=BW2, n_bands=16, env_hz=30.0)),
+    ("bark16_same2_30hz", dict(VSM_BANK, filt="same2", bw=BWS, n_bands=16, env_hz=30.0)),
 ]
 CLIPS = [("spoken_m2_tenor", 9.0), ("spoken_f5_mezzo", 9.0), ("sung_f5_dona_vibrato", 10.0),
          ("spoken_m5_baritone", 9.0)]

@@ -10,7 +10,7 @@ from amaranth.sim import Simulator
 
 from top.tq_vx import block_render
 from top.tq_vx import vocoder as V
-from top.tq_vx.vocoder import Vocoder, VocoderModel, vocoder_model
+from top.tq_vx.vocoder import U_ONE, Vocoder, VocoderModel, env_coef_for_ms, vocoder_model
 
 FS = V.FS
 MASK = 0xFFFF
@@ -127,6 +127,35 @@ class ModelTests(unittest.TestCase):
         self.assertTrue(np.array_equal(m.env, env))
 
 
+class VsmTests(unittest.TestCase):
+
+    def _run(self, xm, xc):
+        m = VocoderModel()
+        m.p.update(voicing=1, env_atk=env_coef_for_ms(5), env_rel=env_coef_for_ms(5))
+        us = []
+        for a, b in zip(xm, xc):
+            m.step(int(a), int(b))
+            us.append(m.u)
+        return np.array(us)
+
+    def test_unvoiced_switches_to_hiss(self):
+        n = 4800
+        t = np.arange(n)
+        rng = np.random.default_rng(7)
+        xc = (8000 * (((t * 130.81 / FS) % 1.0) * 2 - 1)).astype(np.int64)
+        vowel = (8000 * np.sin(2 * np.pi * 300 * t / FS)).astype(np.int64)
+        hiss = rng.normal(0, 1, n)
+        sib = (6000 * np.diff(np.concatenate([[0], hiss]))).astype(np.int64)   # differentiated noise: sibilant-like
+        self.assertLess(self._run(vowel, xc)[-1000:].max(), 0.05 * U_ONE)
+        self.assertGreater(self._run(sib, xc)[-1000:].min(), 0.9 * U_ONE)
+
+    def test_classic_ignores_vsm_state(self):
+        xm, xc = signals(400, seed=8)
+        a = vocoder_model(xm, xc)
+        b = vocoder_model(xm, xc, voicing=0)
+        self.assertTrue(np.array_equal(a, b))
+
+
 class DrasticTests(unittest.TestCase):
     """Band shift / rotate, per-band freeze, mute, attack / release."""
 
@@ -223,6 +252,17 @@ class BlockTests(unittest.TestCase):
         exp = vocoder_model(xm, xc, **params)
         self.assertTrue(np.array_equal(got, exp))
 
+    def test_block_matches_model_vsm(self):
+        xm, xc = signals(250, seed=4)
+        xm[100] = 32767
+        xm[101] = -32768
+        xm[160:200] = np.random.default_rng(5).integers(-20000, 20000, 40)   # hiss-like burst: V/UV
+        params = dict(voicing=1, level=30000, env_atk=4000, env_rel=60, shift=2,
+                      freeze_mask=0x0410, mute_mask=0x8001)
+        got = run_block(xm, xc, params)
+        exp = vocoder_model(xm, xc, **params)
+        self.assertTrue(np.array_equal(got, exp))
+
 
 @unittest.skipUnless(shutil.which("verilator"), "verilator not installed")
 class RenderTests(unittest.TestCase):
@@ -232,7 +272,8 @@ class RenderTests(unittest.TestCase):
         frames = np.zeros((len(xm), 4), dtype=np.int16)
         frames[:, 0], frames[:, 1] = xm, xc
         for params in ({}, dict(shift=5, rotate=1, env_atk=65535, env_rel=20,
-                                freeze_mask=0x00F0, mute_mask=0x0101)):
+                                freeze_mask=0x00F0, mute_mask=0x0101),
+                       dict(voicing=1), dict(voicing=1, shift=-4, rotate=1, env_atk=900, env_rel=900)):
             with self.subTest(params=params):
                 y, rec = block_render.render("top.tq_vx.vocoder:Vocoder", frames, params=params)
                 self.assertEqual(len(rec), len(xm))

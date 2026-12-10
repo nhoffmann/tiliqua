@@ -68,7 +68,7 @@ macro_rules! sound_layout {
         $m!(drive: DriveOpts [mode, gain, bias, mix, trim, auto_trim, bits, decimate]);
         $m!(carrier: CarrierOpts [transpose, fine, spread, level, saw, pulse, pw, sub, noise,
                                   source]);
-        $m!(vocoder: VocoderOpts [level, sibilance, attack, release, shift, rotate, freeze]);
+        $m!(vocoder: VocoderOpts [level, sibilance, attack, release, shift, rotate, freeze, voicing]);
         $m!(mix: MixOpts [dry, vocoder]);
         $m!(delay: DelayOpts [time, feedback, level, freeze, in1, cv_min, cv_max, ratio]);
     };

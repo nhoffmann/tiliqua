@@ -149,6 +149,17 @@ pub enum CarrierSource {
     In2,
 }
 
+/// Vocoder voicing (gateware `vocoder.py`): classic = 16 log-spaced bands, 4th-order,
+/// sibilance path; vsm = Sennheiser VSM 201 style (bark-spaced 3rd-order Butterworth
+/// bands, channel emphasis, voiced / unvoiced hiss switch; no sibilance path).
+#[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
+#[strum(serialize_all = "kebab-case")]
+pub enum Voicing {
+    #[default]
+    Classic,
+    Vsm,
+}
+
 /// in1 -> delay time (gateware `dtime.py` modes).
 #[repr(u8)]
 #[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
@@ -370,6 +381,8 @@ pub struct VocoderOpts {
     pub rotate: EnumOption<OnOff>,
     #[option]
     pub freeze: EnumOption<OnOff>,
+    #[option]
+    pub voicing: EnumOption<Voicing>,
 }
 
 #[derive(OptionPage, Clone)]

@@ -86,11 +86,73 @@ SIB_SHIFT = 7            # sibilance Q24 -> Q15 x 4 (calibrated: 6 dB under the 
 LO, HI = -(1 << 15), (1 << 15) - 1
 L18, H18 = -(1 << 17), (1 << 17) - 1
 
+# ---- VSM 201 voicing (docs/VSM201.md, user decision 2026-12-10: variant f + emphasis) ----
+# bark-spaced centres 150 Hz .. 7 kHz, 3rd-order Butterworth band-passes (width
+# 0.75 x the local spacing: neighbours cross at ~-8 dB as in the VSM), each as
+# three Chamberlin stages with their own (f, q) mapped exactly from the
+# Butterworth poles; the cascade gain correction and the channel emphasis (fitted
+# on the Sennheiser demo's noise-carrier recording, vsm_proto.fit_emphasis) sit in
+# one constant per band on the carrier side. V/UV: the envelope of band
+# VSM_HI_BAND (~5.4 kHz) against 3/8 of the sum of bands 0..VSM_LO_N-1 (<= 800 Hz);
+# unvoiced -> the carrier crossfades (2 ms) to hiss (LFSR, uniform) at the
+# carrier's envelope level. The sibilance path is off in this voicing.
+VSM_BW = 0.75
+VSM_EMPH_DB = [-3.3, -2.8, -2.6, -2.1, -0.9, -0.1, 0.6, 2.0, 2.7, 2.9, 3.4, 3.6, 2.6, 0.6, -2.1, -4.5]
+VSM_HI_BAND = 14
+VSM_LO_N = 5
+VOC_SHIFT_VSM = 5        # band sum Q28 -> output scale for the VSM voicing
+VSM_KC_MAX = 1.55        # largest carrier-side constant (calibrated on the spoken corpus: same RMS as classic)
+K_CAR_ENV = 257          # Q16 one-pole, 30 Hz: carrier envelope for the hiss level
+K_UV = 681               # Q16 one-pole, ~2 ms: V/UV crossfade
+U_ONE = 1 << 16
+LFSR_TAPS = 0x80200003   # 32-bit Galois LFSR (maximal)
+
+
+def _bark(f):
+    return 26.81 * f / (1960.0 + f) - 0.53
+
+
+def _bark_inv(z):
+    return 1960.0 * (z + 0.53) / (26.28 - z)
+
+
+def vsm_coefs(n=N_BANDS):
+    """VSM voicing tables: per band ``[(f, q) x 3]`` (Q16), the carrier-side
+    constant ``kc`` (Q16, max ``VSM_KC_MAX``) and the centres."""
+    from scipy import signal
+    c = _bark_inv(np.linspace(_bark(150.0), _bark(7000.0), n))
+    g = np.diff(np.log2(c))
+    sp = np.concatenate([[g[0]], (g[:-1] + g[1:]) / 2, [g[-1]]])
+    secs, gains = [], []
+    for ci, w in zip(c, VSM_BW * sp):
+        lo, hi = ci * 2 ** (-w / 2), min(ci * 2 ** (w / 2), 0.45 * FS)
+        sos = signal.butter(3, [lo, hi], btype="bandpass", fs=FS, output="sos")
+        st = []
+        for row in sos:
+            pole = np.roots(row[3:])[0]
+            r, th = abs(pole), abs(np.angle(pole))
+            f = math.sqrt(1 + r * r - 2 * r * math.cos(th))
+            st.append((round(f * (1 << COEF_FRAC)), round((1 - r * r) / f * (1 << COEF_FRAC))))
+        h = 1.0
+        for fq, qq in st:
+            h *= stage_response(fq / (1 << COEF_FRAC), qq / (1 << COEF_FRAC), [ci])[0]
+        secs.append(st)
+        gains.append(abs(h))
+    kc = 10 ** (np.array(VSM_EMPH_DB) / 20) / np.array(gains) ** 2
+    kc = [round(v * VSM_KC_MAX * (1 << COEF_FRAC)) for v in kc / kc.max()]
+    return secs, kc, c
+
+
+def lfsr_step(s):
+    return (s >> 1) ^ (LFSR_TAPS if s & 1 else 0)
+
+
 DEFAULTS = dict(level=22000, sib_level=36000,      # level ~ voice RMS, sibilance 6 dB under the band sum (corpus-calibrated)
                 env_atk=136, env_rel=136,           # Q16 one-pole coefficients: 136 = 10 ms, 65535 = instant, 1 = ~1.4 s
                 shift=0, rotate=0,                  # band shift: carrier band b <- voice band b - shift
                 freeze=0, freeze_mask=0, mute_mask=0,
-                dry_level=0)                        # Q14: dry voice mixed into out0
+                dry_level=0,                        # Q14: dry voice mixed into out0
+                voicing=0)                          # 0 classic, 1 VSM 201
 LEVELS = ("level", "sib_level", "dry_level")         # slewed
 SLEW_SHIFT = 6
 SLEW_FRAC = 6
@@ -184,40 +246,67 @@ class VocoderModel:
         f, q, _ = band_coefs(n)
         self.f = np.array(f, dtype=np.int64)
         self.q = np.array(q, dtype=np.int64)
+        secs, kc, _ = vsm_coefs(n)
+        self.vf = [np.array([b[s][0] for b in secs], dtype=np.int64) for s in range(3)]
+        self.vq = [np.array([b[s][1] for b in secs], dtype=np.int64) for s in range(3)]
+        self.kc = np.array(kc, dtype=np.int64)
         z = lambda: np.zeros(n, dtype=np.int64)
-        self.m = [z(), z(), z(), z()]        # lp1, bp1, lp2, bp2
-        self.c = [z(), z(), z(), z()]
+        self.m = [z() for _ in range(6)]   # lp1, bp1, lp2, bp2, lp3, bp3
+        self.c = [z() for _ in range(6)]
         self.env = z()
         self.g = z()                      # carrier band VCA gains
         self.sib = [0, 0, 0, 0]          # s1, s2 of the two TPT stages
+        self.ce = 0                      # VSM: carrier envelope (Q24)
+        self.u = 0                       # VSM: unvoiced crossfade (Q16)
+        self.lfsr = 1
         self.p = dict(DEFAULTS)
         self.lv = {k: DEFAULTS[k] << SLEW_FRAC for k in LEVELS}
 
-    def _path(self, st, x):
-        lp1, _, bp1 = stage(x, st[0], st[1], self.f, self.q)
-        lp2, _, bp2 = stage(bp1, st[2], st[3], self.f, self.q)
-        st[:] = [lp1, bp1, lp2, bp2]
-        return bp2
+    def _path(self, st, x, vsm):
+        if vsm:
+            fs, qs = self.vf, self.vq
+        else:
+            fs, qs = [self.f, self.f], [self.q, self.q]
+        y = x
+        for k in range(len(fs)):
+            lp, _, bp = stage(y, st[2 * k], st[2 * k + 1], fs[k], qs[k])
+            st[2 * k], st[2 * k + 1] = lp, bp
+            y = bp
+        return y
 
     def step(self, x_mod, x_car, **params):
         p = self.p
         p.update(params)
+        vsm = bool(p["voicing"])
         for k in LEVELS:
             self.lv[k] = _slew(self.lv[k], p[k])
         lv = {k: self.lv[k] >> SLEW_FRAC for k in LEVELS}
+        self.lfsr = lfsr_step(self.lfsr)
         n = len(self.f)
         xm = np.int64(x_mod) << IN_SHIFT
         xc = np.int64(x_car) << IN_SHIFT
         # voice pass
-        m2 = self._path(self.m, xm)
+        m2 = self._path(self.m, xm, vsm)
         rect = _sat(np.abs(m2))
         k = np.where(rect > self.env, p["env_atk"], p["env_rel"]).astype(np.int64)
         upd = _sat(self.env + (((rect - self.env) * k) >> COEF_FRAC))
         bits = np.arange(n)
         frozen = np.full(n, bool(p["freeze"])) | (((p["freeze_mask"] >> bits) & 1) == 1)
         self.env = np.where(frozen, self.env, upd)
+        if vsm:
+            # V/UV and the carrier / hiss crossfade (scalar, after the voice pass)
+            elo = int(np.sum(self.env[:VSM_LO_N]))
+            uv = int(self.env[VSM_HI_BAND]) > (elo >> 2) + (elo >> 3)
+            self.ce = int(_sat(self.ce + (((abs(int(xc)) - self.ce) * K_CAR_ENV) >> COEF_FRAC)))
+            self.u = int(_sat(self.u + ((((U_ONE if uv else 0) - self.u) * K_UV) >> COEF_FRAC)))
+            nz = (self.lfsr >> 16) & 0xFFFF
+            nz = nz - (1 << 16) if nz >> 15 else nz
+            hiss = int(_sat(2 * ((nz * (self.ce << 1)) >> COEF_FRAC)))   # ~ nz * ce / 2^14
+            xc = np.int64(_sat(int(xc) + ((self.u * (hiss - int(xc))) >> COEF_FRAC)))
         # carrier pass
-        c2 = self._path(self.c, xc)
+        c2 = self._path(self.c, xc, vsm)
+        if vsm:
+            c2 = _sat((self.kc * c2) >> COEF_FRAC)
         src = bits - p["shift"]
         if p["rotate"]:
             src = src % n
@@ -225,12 +314,16 @@ class VocoderModel:
         e_src = np.where(valid, self.env[np.clip(src, 0, n - 1)], 0)
         self.g = _sat(self.g + (((e_src - self.g) * GAIN_SLEW) >> COEF_FRAC))
         acc = int(np.sum((c2 >> VCA_SHIFT) * (self.g >> VCA_SHIFT)))
-        # sibilance high-pass (scalar, TPT stages)
-        s = self.sib
-        hp1, s[0], s[1] = tpt_hp(int(xm), s[0], s[1], *SIB_STAGES[0])
-        hp2, s[2], s[3] = tpt_hp(hp1, s[2], s[3], *SIB_STAGES[1])
-        voc = min(max(acc >> VOC_SHIFT, L18), H18)
-        sib = min(max(int(hp2) >> SIB_SHIFT, L18), H18)
+        if vsm:
+            sib = 0                       # sibilance path off (states hold)
+            voc = min(max(acc >> VOC_SHIFT_VSM, L18), H18)
+        else:
+            # sibilance high-pass (scalar, TPT stages)
+            s = self.sib
+            hp1, s[0], s[1] = tpt_hp(int(xm), s[0], s[1], *SIB_STAGES[0])
+            hp2, s[2], s[3] = tpt_hp(hp1, s[2], s[3], *SIB_STAGES[1])
+            sib = min(max(int(hp2) >> SIB_SHIFT, L18), H18)
+            voc = min(max(acc >> VOC_SHIFT, L18), H18)
         a = voc * lv["level"]
         b = sib * lv["sib_level"]
         d = int(x_mod) * lv["dry_level"]
@@ -270,6 +363,7 @@ class Vocoder(wiring.Component):
     freeze_mask: In(unsigned(16), init=DEFAULTS["freeze_mask"])
     mute_mask: In(unsigned(16), init=DEFAULTS["mute_mask"])
     dry_level: In(unsigned(16), init=DEFAULTS["dry_level"])
+    voicing: In(1, init=DEFAULTS["voicing"])
 
     def __init__(self, n=N_BANDS):
         assert n == 16, "band index / masks are 4 / 16 bits"
@@ -280,6 +374,8 @@ class Vocoder(wiring.Component):
         m = Module()
         n = self.n
         f_tab, q_tab, _ = band_coefs(n)
+        v_secs, kc_tab, _ = vsm_coefs(n)
+        vsm = self.voicing
 
         def sat(_unused, expr, lo=SMIN, hi=SMAX):
             s = Signal(signed(STATE_W))
@@ -294,7 +390,8 @@ class Vocoder(wiring.Component):
         def reg(name):
             return Signal(signed(STATE_W), name=name)
 
-        st = {k: reg(k) for k in ["lp1", "bp1", "lp2", "bp2"]}     # current band, current pass
+        ST = ["lp1", "bp1", "lp2", "bp2", "lp3", "bp3"]
+        st = {k: reg(k) for k in ST}                              # current band, current pass
         env = reg("env")                                          # voice pass: this band's envelope
         esrc = reg("esrc")                                        # carrier pass: shifted envelope
         gain = reg("gain")                                        # carrier pass: smoothed VCA gain
@@ -308,6 +405,13 @@ class Vocoder(wiring.Component):
         yb = Signal(signed(36))
         yd = Signal(signed(36))
         x_dry = Signal(signed(16))
+        # VSM voicing: V/UV, carrier envelope, crossfade, LFSR hiss
+        elo = Signal(signed(STATE_W + 3))
+        ehi = reg("ehi")
+        ce, u, hiss, xe = reg("ce"), reg("u"), reg("hiss"), reg("xe")
+        lfsr = Signal(32, init=1)
+        nz = Signal(signed(16))
+        m.d.comb += nz.eq(lfsr[16:].as_signed())
         slew = SharedSlew(m, SLEW_FRAC, SLEW_SHIFT)
         lv = {k: slew.add(k, getattr(self, k), DEFAULTS[k], unsigned(16 + SLEW_FRAC)) for k in LEVELS}
         band = Signal(range(n))
@@ -320,10 +424,10 @@ class Vocoder(wiring.Component):
             m.d.comb += rp.en.eq(1)
             return rp, wp
 
-        mrd, mwr = mem("mod_mem", 4)
-        crd, cwr = mem("car_mem", 5)
+        mrd, mwr = mem("mod_mem", 6)
+        crd, cwr = mem("car_mem", 7)
         erd, ewr = mem("env_mem", 1)
-        filt = Cat(*[st[k] for k in ["lp1", "bp1", "lp2", "bp2"]])
+        filt = Cat(*[st[k] for k in ST])
 
         # source band for the carrier pass
         src = Signal(signed(7))
@@ -343,10 +447,18 @@ class Vocoder(wiring.Component):
             mwr.data.eq(filt), cwr.data.eq(Cat(filt, gain)), ewr.data.eq(env),
         ]
 
-        fb = Signal(signed(18))
-        qb = Signal(signed(18))
-        m.d.comb += [fb.eq(Array(Const(v, 18) for v in f_tab)[band]),
-                     qb.eq(Array(Const(v, 18) for v in q_tab)[band])]
+        # per-stage coefficients: classic = the same (f, q) for stages 0 and 1;
+        # VSM = three sections with their own (f, q), and the carrier constant
+        rom = lambda vals: Array(Const(v, 18) for v in vals)[band]
+        fb = [Signal(signed(18), name=f"fb{k}") for k in range(3)]
+        qb = [Signal(signed(18), name=f"qb{k}") for k in range(3)]
+        kcb = Signal(signed(18))
+        for k in range(2):
+            m.d.comb += [fb[k].eq(Mux(vsm, rom([b[k][0] for b in v_secs]), rom(f_tab))),
+                         qb[k].eq(Mux(vsm, rom([b[k][1] for b in v_secs]), rom(q_tab)))]
+        m.d.comb += [fb[2].eq(rom([b[2][0] for b in v_secs])),
+                     qb[2].eq(rom([b[2][1] for b in v_secs])),
+                     kcb.eq(rom(kc_tab))]
 
         # shared multiplier
         a_r = Signal(signed(18))
@@ -381,12 +493,14 @@ class Vocoder(wiring.Component):
                 (f, hp, sadd(bp, bp, 1)),
             ]
 
-        def path_ops(x_in):
-            return (stage_ops(x_in, st["lp1"], st["bp1"], fb, qb)
-                    + stage_ops(st["bp1"], st["lp2"], st["bp2"], fb, qb))
+        path_a = lambda x_in: (stage_ops(x_in, st["lp1"], st["bp1"], fb[0], qb[0])
+                               + stage_ops(st["bp1"], st["lp2"], st["bp2"], fb[1], qb[1]))
+        path_b = stage_ops(st["bp2"], st["lp3"], st["bp3"], fb[2], qb[2])
+        bpo = Signal(signed(STATE_W))                             # the band's filter output
+        m.d.comb += bpo.eq(Mux(vsm, st["bp3"], st["bp2"]))
 
         rect = Signal(signed(STATE_W + 1))
-        m.d.comb += rect.eq(Mux(st["bp2"] < 0, -st["bp2"], st["bp2"]))
+        m.d.comb += rect.eq(Mux(bpo < 0, -bpo, bpo))
         rect_s = sat(None, rect)
         k_env = Signal(unsigned(16))
         m.d.comb += k_env.eq(Mux(rect_s > env, self.env_atk, self.env_rel))
@@ -403,13 +517,29 @@ class Vocoder(wiring.Component):
         # the band filters are the same for both passes: one program on the
         # pass's input, then the voice (envelope) or carrier (gain, VCA) tail
         xin = Signal(signed(STATE_W))
-        m.d.comb += xin.eq(Mux(car, xc, xm))
-        path_prog = path_ops(xin)
+        m.d.comb += xin.eq(Mux(car, Mux(vsm, xe, xc), xm))
+        path_prog = path_a(xin)
         voice_prog = [(k_env, rect_s - env, env_consume)]
+        acc_add = lambda: m.d.sync.__iadd__(acc.eq(acc + p_r))
         car_prog = [
             (GAIN_SLEW, esrc - gain, sadd(gain, gain, 1)),
-            (gain >> VCA_SHIFT, st["bp2"] >> VCA_SHIFT,
-             lambda: m.d.sync.__iadd__(acc.eq(acc + p_r))),
+            (gain >> VCA_SHIFT, st["bp2"] >> VCA_SHIFT, acc_add),
+        ]
+        car_vsm_prog = [                                          # hp: scratch for kc * bp3
+            (GAIN_SLEW, esrc - gain, sadd(gain, gain, 1)),
+            (kcb, st["bp3"], sadd(hp, 0, 1)),
+            (gain >> VCA_SHIFT, hp >> VCA_SHIFT, acc_add),
+        ]
+        # V/UV + carrier / hiss crossfade, once per sample after the voice pass
+        axc = Signal(signed(STATE_W))
+        m.d.comb += axc.eq(Mux(xc < 0, -xc, xc))
+        uv = Signal()
+        m.d.comb += uv.eq(ehi > (elo >> 2) + (elo >> 3))
+        uv_prog = [
+            (K_CAR_ENV, axc - ce, sadd(ce, ce, 1)),
+            (K_UV, Mux(uv, U_ONE, 0) - u, sadd(u, u, 1)),
+            (nz, ce << 1, sadd(hiss, 0, 2)),
+            (u, hiss - xc, sadd(xe, xc, 1)),
         ]
 
         def tpt_ops(x_in, s1, s2, c1, a0, g):
@@ -437,7 +567,8 @@ class Vocoder(wiring.Component):
         sib_o = Signal(signed(18))
         voc_raw = Signal(signed(40))
         sib_raw = Signal(signed(STATE_W))
-        m.d.comb += [voc_raw.eq(acc >> VOC_SHIFT), sib_raw.eq(hp >> SIB_SHIFT)]
+        m.d.comb += [voc_raw.eq(Mux(vsm, acc >> VOC_SHIFT_VSM, acc >> VOC_SHIFT)),
+                     sib_raw.eq(Mux(vsm, 0, hp >> SIB_SHIFT))]
         m.d.comb += [
             voc.eq(Mux(voc_raw > H18, H18, Mux(voc_raw < L18, L18, voc_raw))),
             sib_o.eq(Mux(sib_raw > H18, H18, Mux(sib_raw < L18, L18, sib_raw))),
@@ -483,7 +614,7 @@ class Vocoder(wiring.Component):
 
         def unpack(word):
             return [st[k].eq(word[STATE_W * j: STATE_W * (j + 1)].as_signed())
-                    for j, k in enumerate(["lp1", "bp1", "lp2", "bp2"])]
+                    for j, k in enumerate(ST)]
 
         with m.FSM():
             with m.State("IDLE"):
@@ -493,7 +624,8 @@ class Vocoder(wiring.Component):
                         xm.eq(self.i.payload[0].as_value().as_signed() << IN_SHIFT),
                         xc.eq(self.i.payload[1].as_value().as_signed() << IN_SHIFT),
                         x_dry.eq(self.i.payload[0].as_value().as_signed()),
-                        acc.eq(0), band.eq(0), car.eq(0),
+                        acc.eq(0), band.eq(0), car.eq(0), elo.eq(0),
+                        lfsr.eq((lfsr >> 1) ^ Mux(lfsr[0], LFSR_TAPS, 0)),
                     ]
                     m.next = "LV0"
             slew.emit("LV", "RD")
@@ -502,7 +634,7 @@ class Vocoder(wiring.Component):
             with m.State("LD"):
                 with m.If(car):
                     m.d.sync += unpack(crd.data)
-                    m.d.sync += gain.eq(crd.data[STATE_W * 4:].as_signed())
+                    m.d.sync += gain.eq(crd.data[STATE_W * 6:].as_signed())
                     m.d.sync += esrc.eq(Mux(src_ok, erd.data.as_signed(), 0))
                 with m.Else():
                     m.d.sync += unpack(mrd.data)
@@ -511,22 +643,46 @@ class Vocoder(wiring.Component):
 
             def after_path():
                 with m.If(car):
-                    m.next = "C0_L"
+                    with m.If(vsm):
+                        m.next = "D0_L"
+                    with m.Else():
+                        m.next = "C0_L"
                 with m.Else():
                     m.next = "V0_L"
-            emit(path_prog, "P", after_path)
+
+            def after_path_a():
+                with m.If(vsm):
+                    m.next = "B0_L"
+                with m.Else():
+                    after_path()
+            emit(path_prog, "P", after_path_a)
+            emit(path_b, "B", after_path)
             emit(voice_prog, "V", "VST")
             with m.State("VST"):
                 m.d.comb += [mwr.en.eq(1), ewr.en.eq(1)]
                 m.d.sync += band.eq(band + 1)
+                with m.If(band < VSM_LO_N):
+                    m.d.sync += elo.eq(elo + env)
+                with m.If(band == VSM_HI_BAND):
+                    m.d.sync += ehi.eq(env)
                 with m.If(band == n - 1):
                     m.d.sync += car.eq(1)
-                m.next = "RD"
+                    with m.If(vsm):
+                        m.next = "U0_L"
+                    with m.Else():
+                        m.next = "RD"
+                with m.Else():
+                    m.next = "RD"
+            emit(uv_prog, "U", "RD")
             emit(car_prog, "C", "CST")
+            emit(car_vsm_prog, "D", "CST")
             with m.State("CST"):
                 m.d.comb += cwr.en.eq(1)
                 with m.If(band == n - 1):
-                    m.next = "S0_L"
+                    with m.If(vsm):
+                        m.next = "O0_L"
+                    with m.Else():
+                        m.next = "S0_L"
                 with m.Else():
                     m.d.sync += band.eq(band + 1)
                     m.next = "RD"

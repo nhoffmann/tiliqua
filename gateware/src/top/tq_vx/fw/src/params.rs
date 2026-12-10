@@ -170,6 +170,8 @@ impl ParamWriter {
         self.put(vx, P_VOC_ENV_ATK, v as i32, || coef_for_ms(v).min(65535));
         let v = w.release.value as u32;
         self.put(vx, P_VOC_ENV_REL, v as i32, || coef_for_ms(v).min(65535));
+        let v = (w.voicing.value == Voicing::Vsm) as i32;
+        self.put(vx, P_VOC_VOICING, v, || v);
         let v = w.shift.value as i32;
         self.put(vx, P_VOC_SHIFT, v, || v);
         let v = on(w.rotate.value);

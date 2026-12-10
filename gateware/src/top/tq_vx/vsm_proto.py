@@ -40,7 +40,7 @@ Outputs (``build/vx_vsm_proto``):
 
 Usage (from ``gateware/``)::
 
-    pdm run python -m top.tq_vx.vsm_proto [--corpus ../../corpus] [--only ref|listen|abx]
+    pdm run python -m top.tq_vx.vsm_proto [--corpus ../../corpus] [--only ref|listen|abx] [--variants j k]
 """
 
 import argparse
@@ -222,6 +222,9 @@ LISTEN = [
     ("h_vsm20", dict(VSM16, n_bands=20)),
     ("i_vsm16_butter2", dict(VSM16, filt="butter2", bw=BW2)),    # 2 sections: today's cycle count
     ("j_vsm16_same2", dict(VSM16, filt="same2", bw=BWS)),        # today's filter type, new layout only
+    # after listening 2026-12-10 (b, e closest; f = i = j): coefficients + envelope only, no V/UV
+    # noise, today's sibilance path kept -> no new gateware; compare with j to hear the V/UV noise
+    ("k_coef_only", dict(TODAY, layout="bark", filt="same2", bw=BWS, env_hz=30.0)),
 ]
 REF_BANKS = [
     ("today_log16_same2_10ms", dict(layout="log", n_bands=16, filt="same2", bw=1.0)),
@@ -334,6 +337,8 @@ def run_listen(args):
     for clip, secs in CLIPS:
         mod, car = load_clip(args, clip, secs)
         for name, kw in LISTEN:
+            if args.variants and name.split("_")[0] not in args.variants:
+                continue
             y, info = vocode(mod, car, **kw)
             y = level_match(y, mod)
             ab = np.concatenate([mod, np.zeros(FS // 2), y])
@@ -371,6 +376,7 @@ def main():
     ap.add_argument("--out", default=os.path.join("build", "vx_vsm_proto"))
     ap.add_argument("--only", choices=["ref", "listen", "abx"])
     ap.add_argument("--abx-seed", type=int, default=None)
+    ap.add_argument("--variants", nargs="*", help="listen: only these letters, e.g. j k")
     args = ap.parse_args()
     if args.only in (None, "ref"):
         run_ref(args)

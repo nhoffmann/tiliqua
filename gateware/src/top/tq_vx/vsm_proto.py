@@ -236,8 +236,8 @@ REF_BANKS = [
     ("bark16_butter2_30hz", dict(VSM_BANK, filt="butter2", bw=BW2, n_bands=16, env_hz=30.0)),
     ("bark16_same2_30hz", dict(VSM_BANK, filt="same2", bw=BWS, n_bands=16, env_hz=30.0)),
 ]
-CLIPS = [("spoken_m2_tenor", 9.0), ("spoken_f5_mezzo", 9.0), ("sung_f5_dona_vibrato", 10.0),
-         ("spoken_m5_baritone", 9.0)]
+CLIPS = [("spoken_m2_tenor", 9.0), ("spoken_f5_mezzo", 9.0), ("spoken_f8_mezzo", 10.0),
+         ("spoken_m5_baritone", 9.0), ("spoken_de_vsm_demo", 9.0)]
 
 
 # ---- analysis against the reference --------------------------------------------
@@ -341,8 +341,7 @@ def run_listen(args):
                 continue
             y, info = vocode(mod, car, **kw)
             y = level_match(y, mod)
-            ab = np.concatenate([mod, np.zeros(FS // 2), y])
-            wavio.write_wav(os.path.join(out, f"{clip}_{name}.wav"), to_i16(ab))
+            wavio.write_wav(os.path.join(out, f"{clip}_{name}.wav"), to_i16(y))   # vocoder only (user)
             uv = f", unvoiced {info['uv_frac'] * 100:.0f} %" if kw.get("uv", "off") != "off" else ""
             print(f"{clip:24s} {name:14s}{uv}", flush=True)
     print(f"-> {out}")

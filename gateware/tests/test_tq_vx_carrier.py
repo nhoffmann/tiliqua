@@ -42,6 +42,7 @@ def run_block(n_frames, notes, gates, **params):
             ctx.set(getattr(dut, k), v)
         for v in range(N_VOICES):
             ctx.set(dut.notes[v], notes[v])
+        await ctx.tick().repeat(8)          # parameters settle (pitch pipeline: n + 1 clocks)
         for k in range(n_frames):
             g = gates(k)
             for v in range(N_VOICES):

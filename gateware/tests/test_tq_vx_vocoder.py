@@ -63,30 +63,40 @@ def run_block(xm, xc, params=None):
 
 class TuningTests(unittest.TestCase):
 
-    def test_bands_peak_at_centres(self):
-        f, q, centres = V.band_coefs()
+    def cascade(self, b, grid):
+        secs, _, _ = V.vsm_coefs()
+        h = np.ones(len(grid), dtype=complex)
+        for f, q in secs[b]:
+            h = h * V.stage_response(f / 65536, q / 65536, grid)
+        return np.abs(h)
+
+    def test_bands_centred(self):
+        """Each band's pass region (-3 dB) contains its centre, close to the middle (log)."""
+        _, _, centres = V.vsm_coefs()
         grid = np.geomspace(50, 20000, 40000)
         for b in range(V.N_BANDS):
-            h = np.abs(V.stage_response(f[b] / 65536, q[b] / 65536, grid)) ** 2
-            pk = grid[np.argmax(h)]
-            self.assertLess(abs(np.log2(pk / centres[b])) * 1200, 10, f"band {b}")   # < 10 cents
-            self.assertLess(abs(20 * np.log10(h.max())), 2.5, f"band {b}")
+            h = self.cascade(b, grid)
+            band = grid[h > h.max() / np.sqrt(2)]
+            mid = np.sqrt(band[0] * band[-1])
+            self.assertLess(abs(np.log2(mid / centres[b])) * 12, 1.0, f"band {b}")   # < 1 semitone
+
+    def test_neighbours_cross_near_minus_8_db(self):
+        _, _, centres = V.vsm_coefs()
+        for b in range(V.N_BANDS - 1):
+            grid = np.geomspace(centres[b], centres[b + 1], 400)
+            h1, h2 = self.cascade(b, grid), self.cascade(b + 1, grid)
+            n1 = h1 / self.cascade(b, [centres[b]])[0]
+            n2 = h2 / self.cascade(b + 1, [centres[b + 1]])[0]
+            k = np.argmin(np.abs(np.log(n1) - np.log(n2)))
+            self.assertTrue(-11 < 20 * np.log10(n1[k]) < -5, f"bands {b}/{b + 1}: {20 * np.log10(n1[k]):.1f} dB")
+
+    def test_coefficients_fit_the_multiplier(self):
+        secs, kc, _ = V.vsm_coefs()
+        for v in [x for b in secs for st in b for x in st] + list(kc):
+            self.assertTrue(0 < v < (1 << 17))
 
 
 class ModelTests(unittest.TestCase):
-
-    def test_sibilance_is_butterworth_highpass(self):
-        """Sine through the sibilance path: -3 dB at 6 kHz, < -40 dB at 1 kHz,
-        no rise towards Nyquist."""
-        def gain(freq):
-            n = 4800
-            x = np.round(8000 * np.sin(2 * np.pi * freq * np.arange(n) / FS)).astype(np.int64)
-            y = vocoder_model(x, np.zeros(n, dtype=np.int64), sib_level=1 << 12)[2400:, 1]   # x4 path gain
-            return 20 * np.log10(np.sqrt(np.mean(y.astype(float) ** 2)) / (8000 / np.sqrt(2)))
-        self.assertAlmostEqual(gain(6000), -3.0, delta=0.5)
-        self.assertLess(gain(1000), -40)
-        self.assertAlmostEqual(gain(15000), 0.0, delta=0.5)
-        self.assertAlmostEqual(gain(22000), 0.0, delta=0.5)
 
     def test_silence(self):
         y = vocoder_model(np.zeros(500, dtype=np.int64), np.zeros(500, dtype=np.int64))
@@ -98,8 +108,7 @@ class ModelTests(unittest.TestCase):
         self.assertTrue(np.all(y[:, 2] == 0))
 
     def test_follows_voice(self):
-        """Band sum: energy where the voice sounds, (near) none where it doesn't
-        (the sibilance path passes the test signal's hiss on purpose)."""
+        """Band sum: energy where the voice sounds, (near) none where it doesn't."""
         xm, xc = signals(FS // 2)
         y = vocoder_model(xm, xc)[:, 2].astype(float)
         on = slice(int(0.03 * FS), int(0.16 * FS))         # voice on 0 .. 0.167 s
@@ -110,11 +119,12 @@ class ModelTests(unittest.TestCase):
         """A voice onset changes the output in the same sample."""
         n = 400
         xm = np.zeros(n, dtype=np.int64)
-        xm[200:] = 20000
+        xm[200:] = np.round(20000 * np.sin(2 * np.pi * 1000 * (np.arange(n - 200) + 1) / FS))
         _, xc = signals(n)
-        y = vocoder_model(xm, xc)
+        y = vocoder_model(xm, xc, dry_level=8192)
         self.assertTrue(np.all(y[:200, 0] == 0))
-        self.assertNotEqual(y[200, 1], 0)       # sibilance path: same sample
+        self.assertNotEqual(y[200, 0], 0)                  # dry path: same sample
+        self.assertTrue(np.any(y[200:248, 2] != 0))        # band sum: within 1 ms (envelope + 0.5 ms VCA glide)
 
     def test_freeze_holds_envelopes(self):
         xm, xc = signals(6000)
@@ -131,7 +141,7 @@ class VsmTests(unittest.TestCase):
 
     def _run(self, xm, xc):
         m = VocoderModel()
-        m.p.update(voicing=1, env_atk=env_coef_for_ms(5), env_rel=env_coef_for_ms(5))
+        m.p.update(env_atk=env_coef_for_ms(5), env_rel=env_coef_for_ms(5))
         us = []
         for a, b in zip(xm, xc):
             m.step(int(a), int(b))
@@ -149,12 +159,6 @@ class VsmTests(unittest.TestCase):
         self.assertLess(self._run(vowel, xc)[-1000:].max(), 0.05 * U_ONE)
         self.assertGreater(self._run(sib, xc)[-1000:].min(), 0.9 * U_ONE)
 
-    def test_classic_ignores_vsm_state(self):
-        xm, xc = signals(400, seed=8)
-        a = vocoder_model(xm, xc)
-        b = vocoder_model(xm, xc, voicing=0)
-        self.assertTrue(np.array_equal(a, b))
-
 
 class DrasticTests(unittest.TestCase):
     """Band shift / rotate, per-band freeze, mute, attack / release."""
@@ -162,7 +166,7 @@ class DrasticTests(unittest.TestCase):
     def band_energy(self, y):
         """Energy of the band-sum output per vocoder band (FFT bins grouped by
         nearest band centre)."""
-        _, _, centres = V.band_coefs()
+        _, _, centres = V.vsm_coefs()
         spec = np.abs(np.fft.rfft(y.astype(float) * np.hanning(len(y)))) ** 2
         f = np.fft.rfftfreq(len(y), 1 / FS)
         e = np.zeros(V.N_BANDS)
@@ -172,12 +176,12 @@ class DrasticTests(unittest.TestCase):
         return e
 
     def tone_through(self, band, n=12000, **params):
-        _, _, centres = V.band_coefs()
+        _, _, centres = V.vsm_coefs()
         t = np.arange(n)
         xm = np.round(12000 * np.sin(2 * np.pi * centres[band] * t / FS)).astype(np.int64)
         rng = np.random.default_rng(3)
         xc = np.round(rng.normal(0, 6000, n)).astype(np.int64)        # flat carrier
-        return vocoder_model(xm, xc, sib_level=0, **params)[n // 2:, 2]
+        return vocoder_model(xm, xc, **params)[n // 2:, 2]
 
     def test_band_shift_moves_formant(self):
         for shift in (0, 4, -3):
@@ -236,7 +240,7 @@ class DrasticTests(unittest.TestCase):
             m.step(int(xm[k]), int(xc[k]), env_atk=65535, env_rel=1)
             if k == 1999:
                 peak = int(m.env.max())
-        self.assertGreater(peak, 1 << 22)
+        self.assertGreater(peak, 1 << 20)                  # 3rd-order bands: ~-12 dB at the centre
         self.assertGreater(int(m.env.max()), 0.95 * peak)
 
 
@@ -246,18 +250,18 @@ class BlockTests(unittest.TestCase):
         xm, xc = signals(250, seed=1)
         xm[100] = 32767
         xm[101] = -32768
-        params = dict(level=30000, sib_level=12000, env_atk=4000, env_rel=60, shift=-3,
+        params = dict(level=30000, dry_level=5000, env_atk=4000, env_rel=60, shift=-3,
                       freeze_mask=0x0410, mute_mask=0x8001)
         got = run_block(xm, xc, params)
         exp = vocoder_model(xm, xc, **params)
         self.assertTrue(np.array_equal(got, exp))
 
-    def test_block_matches_model_vsm(self):
+    def test_block_matches_model_hiss(self):
         xm, xc = signals(250, seed=4)
         xm[100] = 32767
         xm[101] = -32768
         xm[160:200] = np.random.default_rng(5).integers(-20000, 20000, 40)   # hiss-like burst: V/UV
-        params = dict(voicing=1, level=30000, env_atk=4000, env_rel=60, shift=2,
+        params = dict(level=30000, env_atk=4000, env_rel=60, shift=2,
                       freeze_mask=0x0410, mute_mask=0x8001)
         got = run_block(xm, xc, params)
         exp = vocoder_model(xm, xc, **params)
@@ -273,7 +277,7 @@ class RenderTests(unittest.TestCase):
         frames[:, 0], frames[:, 1] = xm, xc
         for params in ({}, dict(shift=5, rotate=1, env_atk=65535, env_rel=20,
                                 freeze_mask=0x00F0, mute_mask=0x0101),
-                       dict(voicing=1), dict(voicing=1, shift=-4, rotate=1, env_atk=900, env_rel=900)):
+                       dict(shift=-4, rotate=1, env_atk=900, env_rel=900, dry_level=4000)):
             with self.subTest(params=params):
                 y, rec = block_render.render("top.tq_vx.vocoder:Vocoder", frames, params=params)
                 self.assertEqual(len(rec), len(xm))

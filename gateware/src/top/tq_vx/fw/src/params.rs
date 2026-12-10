@@ -164,14 +164,10 @@ impl ParamWriter {
         let mv = o.mix.vocoder.value as i32;
         let v = w.level.value as i32;
         self.put(vx, P_VOC_LEVEL, (v << 16) | mv, || (22000 * v / 100 * mv / 100).min(65535));
-        let v = w.sibilance.value as i32;
-        self.put(vx, P_VOC_SIB_LEVEL, (v << 16) | mv, || (36000 * v / 100 * mv / 100).min(65535));
         let v = w.attack.value as u32;
         self.put(vx, P_VOC_ENV_ATK, v as i32, || coef_for_ms(v).min(65535));
         let v = w.release.value as u32;
         self.put(vx, P_VOC_ENV_REL, v as i32, || coef_for_ms(v).min(65535));
-        let v = (w.voicing.value == Voicing::Vsm) as i32;
-        self.put(vx, P_VOC_VOICING, v, || v);
         let v = w.shift.value as i32;
         self.put(vx, P_VOC_SHIFT, v, || v);
         let v = on(w.rotate.value);

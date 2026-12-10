@@ -46,7 +46,6 @@ pub fn apply(o: &mut Opts, i: usize) {
             o.carrier.pw.value = 12288;
             o.vocoder.attack.value = 30;
             o.vocoder.release.value = 150;
-            o.vocoder.sibilance.value = 60;
             o.mix.dry.value = 20;
             o.delay.time.value = 650;
             o.delay.feedback.value = 50;

@@ -197,6 +197,7 @@ class Drive(wiring.Component):
         z = Signal(signed(W + 1))
         held = Signal(signed(W))
         cnt = Signal(unsigned(8))
+        clr_hold = Signal()                 # mode switched: clear held / cnt in PRE (timing)
 
         # shared multiplier
         mul_a = Signal(signed(18))
@@ -270,10 +271,12 @@ class Drive(wiring.Component):
 
             def trim_done(trim_nxt):
                 with m.If(switching & (trim_nxt == 0)):
-                    m.d.sync += [mode.eq(self.mode), held.eq(0), cnt.eq(0)]
+                    m.d.sync += [mode.eq(self.mode), clr_hold.eq(1)]
             slew.emit("SLEW", "PRE", {3: trim_done})
             with m.State("PRE"):
                 m.d.comb += [mul_a.eq(x), mul_b.eq(drive_acc >> SLEW_FRAC)]
+                with m.If(clr_hold):
+                    m.d.sync += [held.eq(0), cnt.eq(0), clr_hold.eq(0)]
                 m.next = "PRE_C"
             with m.State("PRE_C"):
                 m.d.sync += v.eq(v_next)

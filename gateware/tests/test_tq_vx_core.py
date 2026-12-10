@@ -58,14 +58,18 @@ class ChainTests(unittest.TestCase):
                       drive_mode=2, drive_drive=16 << 8, voc_shift=2,
                       voc_dry_level=10000, voc_level=40000, lim_makeup=-80)
         y, rec = block_render.render("top.tq_vx.core:VxCore", frames.astype(np.int16),
-                                     kwargs=dict(overrides=params))
-        self.assertEqual(len(rec), n)
-        out = rec["lanes"].astype(np.int64)                          # chain outputs in order
+                                     kwargs=dict(overrides=params), tail=2)
+        self.assertGreaterEqual(len(rec), n)
+        out = rec["lanes"][:n].astype(np.int64)                      # chain outputs in order
         m = ChainModel(params)
         exp = np.array([m.step(f) for f in frames])
-        self.assertTrue(np.array_equal(out[:, 0], exp[:, 1]))        # out0 = carrier (in2)
-        # 0 samples added: the codec takes sample k's result in frame k
-        self.assertTrue(np.array_equal(y[:, 3], out[:, 3]))
+        # out0 = carrier (in2), read live when the output leaves: sample 0 leaves after
+        # frame 1's carrier was latched (accepted CV jitter, PLAN.md step 7)
+        self.assertTrue(np.array_equal(out[1:, 0], exp[1:, 1]))
+        # 1 sample added since the VSM vocoder (2026-12-10, accepted): the codec takes
+        # sample k's result in frame k + 1
+        self.assertTrue(np.all(rec["stamp"][:n] == np.arange(n) + 1))
+        self.assertTrue(np.array_equal(y[1:n + 1, 3], out[:, 3]))
         bad = np.flatnonzero(out[:, 3] != exp[:, 0])
         self.assertEqual(len(bad), 0, f"first mismatch at {bad[:5]}")
         self.assertGreater(np.abs(out[:, 3]).max(), 10000)            # something actually came out

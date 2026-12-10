@@ -146,7 +146,8 @@ class VxCore(wiring.Component):
             dt.midi_valid.eq(pclk.valid),
         ]
         dly_t = Signal.like(regs["dly_time"], name="eff_dly_time")
-        m.d.comb += dly_t.eq(Mux(dt.valid, dt.time, regs["dly_time"]))
+        # registered (timing: MIDI clock follower -> dtime -> delay address was a critical path)
+        m.d.sync += dly_t.eq(Mux(dt.valid, dt.time, regs["dly_time"]))
         eff["dly_time"] = dly_t
         for name, port in table:
             m.d.comb += port.eq(eff.get(name, regs[name]))

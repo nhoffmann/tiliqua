@@ -212,6 +212,7 @@ class MultiJunoOsc(wiring.Component):
             "pw_point":    In(unsigned(16)),
             "sub_gain":    In(unsigned(16)),
             "noise_gain":  In(unsigned(16)),
+            "go":          In(1, init=1),     # hold the next LOAD (start-up: pitches not valid yet)
             "o": Out(stream.Signature(Block(sq))),
         })
 
@@ -296,7 +297,8 @@ class MultiJunoOsc(wiring.Component):
 
             with m.State('LOAD'):
                 m.d.comb += st_rport.addr.eq(voice_ix)
-                m.next = 'LATCH'
+                with m.If(self.go):
+                    m.next = 'LATCH'
 
             with m.State('LATCH'):
                 m.d.sync += [

@@ -127,22 +127,32 @@ class Carrier(wiring.Component):
         for k in OSC_CFG:
             m.d.comb += getattr(osc, k).eq(getattr(self, k))
         # voice pitches: one shared adder / clamp, one voice per clock (round
-        # robin); a pitch follows its note / parameters within n clocks
+        # robin, two pipeline steps for timing); a pitch follows its note /
+        # parameters within n + 1 clocks
         pv = Signal(range(n))
-        m.d.sync += pv.eq(pv + 1)
+        pv_d = Signal(range(n))
+        m.d.sync += [pv.eq(pv + 1), pv_d.eq(pv)]
+        # start-up: the oscillator waits until every voice's pitch went through the pipeline
+        settle = Signal(range(n + 3))
+        with m.If(settle != n + 2):
+            m.d.sync += settle.eq(settle + 1)
+        m.d.comb += osc.go.eq(settle == n + 2)
         spread_t = Signal(signed(18))
         m.d.comb += spread_t.eq(Array(Const(2 * v - 3, signed(3)) * self.spread
                                       for v in range(n))[pv] >> 1)
-        raw = Signal(signed(22))
-        m.d.comb += raw.eq((Array(self.notes)[pv] + self.transpose) * 1024 + self.fine + self.bend
-                           + spread_t)
+        base = Signal(signed(22))                          # step 1: note + parameters, spread term
+        spread_r = Signal(signed(18))
+        m.d.sync += [base.eq((Array(self.notes)[pv] + self.transpose) * 1024 + self.fine + self.bend),
+                     spread_r.eq(spread_t)]
+        raw = Signal(signed(22))                           # step 2: sum, clamp, store
+        m.d.comb += raw.eq(base + spread_r)
         pitch_c = Signal(unsigned(17))
         m.d.comb += pitch_c.eq(Mux(raw < 0, 0, Mux(raw > PITCH_MAX, PITCH_MAX, raw)))
         for v in range(n):
             pitch = Signal(unsigned(17), name=f"pitch{v}",
                            init=pitch_raw(60, DEFAULTS["transpose"], DEFAULTS["fine"],
                                           DEFAULTS["spread"], v))
-            with m.If(pv == v):
+            with m.If(pv_d == v):
                 m.d.sync += pitch.eq(pitch_c)
             m.d.comb += osc.voice_pitch[v].as_value().eq(pitch)
 

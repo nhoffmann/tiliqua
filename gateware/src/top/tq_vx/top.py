@@ -36,7 +36,7 @@ DELAY (OUT, MIDI, MISC are global). Program change loads them: bank select
         COMP     threshold ratio attack release makeup
         DRIVE    mode gain bias mix trim auto-trim bits decimate
         CARRIER  transpose fine spread level saw pulse pw sub noise source
-        VOCODER  level sibilance attack release shift rotate freeze
+        VOCODER  level attack release shift rotate freeze
         MIX      dry vocoder
         DELAY    time feedback (to 200%: runaway) level freeze,
                  in1 (menu/cv/clock/midi) cv-min cv-max ratio

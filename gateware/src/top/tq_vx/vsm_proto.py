@@ -368,6 +368,91 @@ def run_abx(args):
     print(f"-> {out} (A = 16, B = 20 bands; answers in key.txt)")
 
 
+# ---- hardware-shaped VSM voicing (V3 build check, 2026-12-10) -----------------
+#
+# What the gateware will do, in float: the 3rd-order Butterworth band-passes as
+# three Chamberlin SVF band-pass stages (poles mapped exactly: 1 - f q = r^2,
+# f^2 = 1 + r^2 - 2 r cos(theta)), the cascade gain correction and the channel
+# emphasis folded into one constant per band on the carrier side, V/UV from band
+# envelopes (the band nearest 5.8 kHz against the sum of the bands <= 800 Hz:
+# no extra low-pass), uniform hiss (LFSR) following the carrier envelope.
+
+def chamberlin_from_sos(sos):
+    """(f, q) per 2nd-order section from the sections' poles."""
+    out = []
+    for row in sos:
+        p = np.roots(row[3:])[0]
+        r, th = abs(p), abs(np.angle(p))
+        fq = 1 - r * r
+        f = np.sqrt(1 + r * r - 2 * r * np.cos(th))
+        out.append((f, fq / f))
+    return out
+
+
+def chamberlin_ba(f, q):
+    """One Chamberlin band-pass stage as (b, a): f q (1 - z^-1) / (1 + (f^2 + f q - 2) z^-1 + (1 - f q) z^-2)."""
+    return [f * q, -f * q], [1.0, f * f + f * q - 2, 1 - f * q]
+
+
+def hw_bank(n=16, bw=0.75):
+    c, sos = bank("bark", n, "butter3", bw)
+    fq = [chamberlin_from_sos(s) for s in sos]
+    g = []
+    for ci, st in zip(c, fq):
+        h = 1.0
+        for f, q in st:
+            b, a = chamberlin_ba(f, q)
+            h = h * signal.freqz(b, a, worN=[ci], fs=FS)[1][0]
+        g.append(abs(h))
+    return c, fq, np.array(g)
+
+
+def hw_cascade(x, st):
+    for f, q in st:
+        b, a = chamberlin_ba(f, q)
+        x = signal.lfilter(b, a, x)
+    return x
+
+
+HW = dict(n_bands=16, bw=0.75, env_hz=30.0, uv_k=0.375, lo_hz=800.0, hi_hz=5800.0, xfade_ms=2.0)
+
+
+def vocode_hw(mod, car, emph_db=None, excite_noise_only=False, seed=1, **kw):
+    p = dict(HW, **kw)
+    c, fq, g = hw_bank(p["n_bands"], p["bw"])
+    n = len(mod)
+    e = np.zeros(len(c)) if emph_db is None else np.asarray(emph_db)
+    k_car = 10 ** (e / 20) / g ** 2
+    k_car /= k_car.max()
+    env = np.array([onepole(np.abs(hw_cascade(mod, st)), p["env_hz"]) for st in fq])
+    rng = np.random.default_rng(seed)
+    noise = rng.uniform(-1, 1, n)
+    if excite_noise_only:
+        exc, u = noise, np.zeros(n)
+    else:
+        hi = int(np.argmin(np.abs(c - p["hi_hz"])))
+        lo = c <= p["lo_hz"]
+        uv_raw = (env[hi] > p["uv_k"] * env[lo].sum(axis=0)).astype(float)
+        u = onepole(uv_raw, 1000 / (2 * np.pi * p["xfade_ms"]))
+        hiss = noise * onepole(np.abs(car), 30.0) / 0.5          # mean |uniform| = 0.5
+        exc = car + u * (hiss - car)
+    y = np.zeros(n)
+    for st, en, k in zip(fq, env, k_car):
+        y += k * en * hw_cascade(exc, st)
+    return y, dict(centres=c, f_q=fq, g=g, k_car=k_car, uv_frac=float(np.mean(u > 0.5)))
+
+
+def fit_emphasis(dry, wet_noise, n=16, bw=0.75):
+    """Per-band emphasis (dB, mean 0, lightly smoothed) that makes the
+    noise-excited hw voicing match the real VSM's noise-carrier recording."""
+    c, fq, _ = hw_bank(n, bw)
+    y, _ = vocode_hw(dry, None, excite_noise_only=True, n_bands=n, bw=bw)
+    d = np.array([10 * np.log10(np.mean(hw_cascade(wet_noise, st) ** 2) / np.mean(hw_cascade(y, st) ** 2))
+                  for st in fq])
+    d -= d.mean()
+    return np.clip(np.convolve(np.pad(d, 1, mode="edge"), [0.25, 0.5, 0.25], "valid"), -12, 12)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[1])
     ap.add_argument("--corpus", default=os.path.join("..", "..", "corpus"))

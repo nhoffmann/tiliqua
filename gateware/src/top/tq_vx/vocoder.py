@@ -370,14 +370,19 @@ class Vocoder(wiring.Component):
             m.d.comb += p.en.eq(1)
 
         # stage 1: operands
+        w1a = Signal(layout)
+        v1a = Signal()
+        ok1 = Signal()
+        m.d.sync += [w1a.eq(w0), v1a.eq(v0), ok1.eq(~w0.shifted | src_ok)]
+        # RF data registered before the pre-op (block RAM clock-to-out ~5.6 ns
+        # left no room for the subtract at 60 MHz): one extra stage, LAT 6
         w1 = Signal(layout)
         v1 = Signal()
-        ok1 = Signal()
-        m.d.sync += [w1.eq(w0), v1.eq(v0), ok1.eq(~w0.shifted | src_ok)]
         r1 = Signal(signed(STATE_W))
         r2 = Signal(signed(STATE_W))
         r3 = Signal(signed(STATE_W))
-        m.d.comb += [r1.eq(Mux(ok1, rd[0].data, 0)), r2.eq(rd[1].data), r3.eq(rd[2].data)]
+        m.d.sync += [r1.eq(Mux(ok1, rd[0].data, 0)), r2.eq(rd[1].data), r3.eq(rd[2].data),
+                     w1.eq(w1a), v1.eq(v1a)]
         ar = Signal(signed(STATE_W + 1))
         m.d.comb += ar.eq(Mux(r1 < 0, -r1, r1))
         ars = Signal(signed(STATE_W))

@@ -4,15 +4,16 @@ Vocoder rewrite, step 2 (docs/VOCODER_REWRITE.md): microcode for the VSM
 vocoder on one pipelined multiplier, and a cycle-level Python simulation of the
 planned datapath that must equal ``VocoderModel`` bit for bit.
 
-Datapath (per op, issue clock t; latency ``LAT`` = 5, no forwarding):
+Datapath (per op, issue clock t; latency ``LAT`` = 6, no forwarding):
 
 - t:     microcode word -> register-file (RF) read addresses r1 / r2 / r3
-- t + 1: RF data; pre-op builds the multiplier operands A / B
-- t + 2: ``P = A * B``
-- t + 3: post-op (saturate / accumulate)
-- t + 4: RF write (gated: envelope writes skip frozen bands); V/UV taps
+- t + 1: RF data (block RAM output) -> register
+- t + 2: pre-op builds the multiplier operands A / B
+- t + 3: ``P = A * B``
+- t + 4: post-op (saturate / accumulate)
+- t + 5: RF write (gated: envelope writes skip frozen bands); V/UV taps
 
-A result written by an op issued at t is readable by an op issued at t + 5.
+A result written by an op issued at t is readable by an op issued at t + 6.
 
 Op fields (``Op``):
 
@@ -43,8 +44,8 @@ from top.tq_vx.vocoder import (COEF_FRAC, GAIN_SLEW, IN_SHIFT, K_CAR_ENV, K_UV, 
                                SLEW_FRAC, U_ONE, VCA_SHIFT, VOC_SHIFT, VSM_HI_BAND, VSM_LO_N,
                                L18, H18, LO, HI, _sat, _slew, lfsr_step)
 
-LAT = 5            # issue -> readable by a dependent op
-WRITE_AT = 4       # issue -> RF write clock
+LAT = 6            # issue -> readable by a dependent op
+WRITE_AT = 5       # issue -> RF write clock
 
 # ---- register-file map -------------------------------------------------------------
 

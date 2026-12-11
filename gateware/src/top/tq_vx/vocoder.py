@@ -4,9 +4,9 @@ Filterbank channel vocoder (PLAN.md "FX set" 3) with the Sennheiser VSM 201
 voicing (docs/VSM201.md; user decisions 2026-12-10: variant f + channel
 emphasis, the earlier "classic" voicing dropped): 16 bark-spaced bands 150 Hz ..
 7 kHz, 3rd-order Butterworth band-passes, the same filter on voice and carrier,
-envelope follower per band, voiced / unvoiced switch to hiss. Sample by sample
-(no buffering), but 1178 of the 1250 clocks per sample: in the chain the output
-leaves one frame later (1 sample, accepted 2026-12-10).
+envelope follower per band, voiced / unvoiced switch to hiss. Sample by sample:
+0 samples added (373 of 1250 clocks per sample since the microcoded datapath,
+2026-12-11; ``Vocoder`` below).
 
 Filter stage (Chamberlin state-variable filter, input pre-scaled by ``q``), per
 sample::
@@ -258,10 +258,12 @@ class Vocoder(wiring.Component):
     """Filterbank vocoder block (4 lanes: in0 voice, in1 carrier; out0 output,
     out1 = 0, out2 band sum alone). See module docstring.
 
-    One shared multiplier (registered operands and product, 3 clocks per
-    multiply). Per sample a voice pass (filter states + envelopes) and a carrier
-    pass (filter states + VCA with the shifted envelope) over the 16 bands;
-    states in small RAMs. ~16 * 15 + 10 multiplies -> ~850 clocks per sample.
+    Microcoded datapath (docs/VOCODER_REWRITE.md, 2026-12-11): one pipelined
+    multiplier issuing one multiply per clock from a microcode ROM
+    (``voc_micro.schedule``), all band states in a register file (block RAM, three
+    read ports, one write port). Per op: clock 0 read addresses, 1 operands,
+    2 multiply, 3 saturate / accumulate, 4 write back. ~370 clocks per sample.
+    ``voc_micro.MicroVocoder`` simulates exactly this pipeline.
     """
 
     i: In(stream.Signature(data.ArrayLayout(ASQ, 4)))
@@ -277,269 +279,251 @@ class Vocoder(wiring.Component):
     mute_mask: In(unsigned(16), init=DEFAULTS["mute_mask"])
     dry_level: In(unsigned(16), init=DEFAULTS["dry_level"])
 
+    # microcode field codes
+    A_SEL = {"imm": 0, "env_k": 1, "level": 2, "dry_level": 3, "r3": 4, "r3>>10": 5, "noise": 6}
+    B_SEL = {"r1": 0, "r1-r2": 1, "abs-r2": 2, "r1<<1": 3, "r1>>10": 4, "esrc-r2": 1, "uv-r2": 5,
+             "voc": 6, "xdry": 7}
+    POST = {"nop": 0, "add": 1, "sub": 2, "dbl": 3, "mov": 4, "acc": 5, "ya": 6, "yd": 7}
+    TAP = {None: 0, "lo": 1, "hi": 2}
+
     def __init__(self, n=N_BANDS):
         assert n == 16, "band index / masks are 4 / 16 bits"
         self.n = n
         super().__init__()
 
+    @classmethod
+    def microcode(cls):
+        """(layout, words): the schedule as ROM words."""
+        from top.tq_vx import voc_micro as M
+        layout = data.StructLayout({
+            "r1": unsigned(9), "r2": unsigned(9), "r3": unsigned(9), "w": unsigned(9), "we": 1,
+            "a": unsigned(3), "imm": signed(18), "b": unsigned(3), "post": unsigned(3),
+            "c3": 1, "band": unsigned(4), "frz": 1, "shifted": 1, "tap": unsigned(2),
+        })
+        words = []
+        for op in M.schedule(M.program()):
+            if op is None:
+                words.append({"post": cls.POST["nop"]})
+                continue
+            a_key = op.a[1] if op.a[0] == "par" else op.a[0]
+            words.append({
+                "r1": op.r1 or 0, "r2": op.r2 or 0, "r3": op.r3 or 0,
+                "w": op.w or 0, "we": int(op.w is not None),
+                "a": cls.A_SEL[a_key], "imm": op.a[1] if op.a[0] == "imm" else 0,
+                "b": cls.B_SEL[op.b], "post": cls.POST[op.post], "c3": int(op.c == "r3"),
+                "band": op.band or 0, "frz": int(op.freeze_band), "shifted": int(op.shifted),
+                "tap": cls.TAP[op.tap],
+            })
+        return layout, words
+
     def elaborate(self, platform):
+        from top.tq_vx import voc_micro as M
         m = Module()
         n = self.n
-        v_secs, kc_tab, _ = vsm_coefs(n)
+        layout, words = self.microcode()
+        n_code = len(words)
 
-        def sat(_unused, expr, lo=SMIN, hi=SMAX):
-            s = Signal(signed(STATE_W))
-            with m.If(expr > hi):
-                m.d.comb += s.eq(hi)
-            with m.Elif(expr < lo):
-                m.d.comb += s.eq(lo)
-            with m.Else():
-                m.d.comb += s.eq(expr)
-            return s
+        # ---- memories ----
+        m.submodules.ucode = ucode = Memory(shape=layout, depth=n_code, init=words)
+        urd = ucode.read_port()
+        m.submodules.rf = rf = Memory(shape=signed(STATE_W), depth=512, init=[])
+        rd = [rf.read_port() for _ in range(3)]
+        wr = rf.write_port()
 
-        def reg(name):
-            return Signal(signed(STATE_W), name=name)
+        slew = SharedSlew(m, SLEW_FRAC, SLEW_SHIFT)
+        lv = {k: slew.add(k, getattr(self, k), DEFAULTS[k], unsigned(16 + SLEW_FRAC)) for k in LEVELS}
 
-        ST = ["lp1", "bp1", "lp2", "bp2", "lp3", "bp3"]
-        st = {k: reg(k) for k in ST}                              # current band, current pass
-        env = reg("env")                                          # voice pass: this band's envelope
-        esrc = reg("esrc")                                        # carrier pass: shifted envelope
-        gain = reg("gain")                                        # carrier pass: smoothed VCA gain
-        hp = reg("hp")
-        xm, xc = reg("xm"), reg("xc")
-        acc = Signal(signed(40))
-        ya = Signal(signed(36))
-        yd = Signal(signed(36))
         x_dry = Signal(signed(16))
-        # VSM voicing: V/UV, carrier envelope, crossfade, LFSR hiss
-        elo = Signal(signed(STATE_W + 3))
-        ehi = reg("ehi")
-        ce, u, hiss, xe = reg("ce"), reg("u"), reg("hiss"), reg("xe")
+        x_car = Signal(signed(16))
         lfsr = Signal(32, init=1)
         nz = Signal(signed(16))
         m.d.comb += nz.eq(lfsr[16:].as_signed())
-        slew = SharedSlew(m, SLEW_FRAC, SLEW_SHIFT)
-        lv = {k: slew.add(k, getattr(self, k), DEFAULTS[k], unsigned(16 + SLEW_FRAC)) for k in LEVELS}
-        band = Signal(range(n))
-        car = Signal()                                            # 0: voice pass, 1: carrier pass
+        elo = Signal(signed(STATE_W + 3))
+        ehi = Signal(signed(STATE_W))
+        acc = Signal(signed(40))
+        ya = Signal(signed(36))
+        yd = Signal(signed(36))
 
-        def mem(name, words):
-            mm = Memory(shape=unsigned(STATE_W * words), depth=n, init=[])
-            m.submodules[name] = mm
-            rp, wp = mm.read_port(), mm.write_port()
-            m.d.comb += rp.en.eq(1)
-            return rp, wp
+        # ---- sequencer ----
+        pc = Signal(range(n_code + 1))
+        run = Signal()                     # a microcode word is issued this clock (stage 0)
+        m.d.comb += urd.addr.eq(pc)
+        drain = Signal(range(8))
 
-        mrd, mwr = mem("mod_mem", 6)
-        crd, cwr = mem("car_mem", 7)
-        erd, ewr = mem("env_mem", 1)
-        filt = Cat(*[st[k] for k in ST])
-
-        # source band for the carrier pass
+        # stage 0: the issued word (ROM data) -> RF read addresses
+        w0 = Signal(layout)
+        v0 = Signal()
+        m.d.comb += [w0.eq(urd.data)]
         src = Signal(signed(7))
-        m.d.comb += src.eq(band - self.shift)
-        src_ok = Signal()
+        m.d.comb += src.eq(w0.band - self.shift)
         src_ix = Signal(range(n))
-        mute = Signal()
+        m.d.comb += src_ix.eq(src[:4])                    # mod 16 (rotate)
+        src_ok = Signal()
+        m.d.comb += src_ok.eq((self.rotate | ((src >= 0) & (src < n)))
+                              & ~self.mute_mask.bit_select(w0.band, 1))
         m.d.comb += [
-            mute.eq(self.mute_mask.bit_select(band, 1)),
-            src_ix.eq(src[:4]),                                   # mod 16 (rotate)
-            src_ok.eq((self.rotate | ((src >= 0) & (src < n))) & ~mute),
+            rd[0].addr.eq(Mux(w0.shifted, src_ix * M.V_STRIDE + 6, w0.r1)),
+            rd[1].addr.eq(w0.r2),
+            rd[2].addr.eq(w0.r3),
         ]
-        m.d.comb += [
-            mrd.addr.eq(band), crd.addr.eq(band),
-            erd.addr.eq(Mux(car, src_ix, band)),
-            mwr.addr.eq(band), cwr.addr.eq(band), ewr.addr.eq(band),
-            mwr.data.eq(filt), cwr.data.eq(Cat(filt, gain)), ewr.data.eq(env),
-        ]
+        for p in rd:
+            m.d.comb += p.en.eq(1)
 
-        # per-stage coefficients (three sections per band) and the band constant
-        rom = lambda vals: Array(Const(v, 18) for v in vals)[band]
-        fb = [Signal(signed(18), name=f"fb{k}") for k in range(3)]
-        qb = [Signal(signed(18), name=f"qb{k}") for k in range(3)]
-        kcb = Signal(signed(18))
-        for k in range(3):
-            m.d.comb += [fb[k].eq(rom([b[k][0] for b in v_secs])),
-                         qb[k].eq(rom([b[k][1] for b in v_secs]))]
-        m.d.comb += kcb.eq(rom(kc_tab))
-
-        # shared multiplier
-        a_r = Signal(signed(18))
-        b_r = Signal(signed(32))
-        p_r = Signal(signed(50))
-        m.d.sync += p_r.eq(a_r * b_r)
-        ps = Signal(signed(34))
-        ps15 = Signal(signed(35))
-        m.d.comb += [ps.eq(p_r >> COEF_FRAC), ps15.eq(p_r >> 15)]
-
-        # one shared saturating adder: every state-variable update is
-        # ``target = sat(so + k * ps)``, k = 1 or 2 (0 for ``other`` alone is not
-        # used). ``so`` / k are registered in the multiply state (the other operand
-        # is already final then), so no operand mux sits in front of the adder
-        so = Signal(signed(STATE_W + 1))
-        k2 = Signal()
-        s_out = sat(None, so + Mux(k2, ps << 1, ps))
-
-        def sadd(target, other, k):
-            def prep():
-                m.d.sync += [so.eq(other), k2.eq(k == 2)]
-
-            def consume():
-                m.d.sync += target.eq(s_out)
-            consume.prep = prep
-            return consume
-
-        def stage_ops(x_in, lp, bp, f, q):
-            return [
-                (f, bp, sadd(lp, lp, 1)),
-                (q, x_in - bp, sadd(hp, -lp, 1)),
-                (f, hp, sadd(bp, bp, 1)),
-            ]
-
-        def path_ops(x_in):
-            return (stage_ops(x_in, st["lp1"], st["bp1"], fb[0], qb[0])
-                    + stage_ops(st["bp1"], st["lp2"], st["bp2"], fb[1], qb[1])
-                    + stage_ops(st["bp2"], st["lp3"], st["bp3"], fb[2], qb[2]))
-        bpo = st["bp3"]                                           # the band's filter output
-
-        rect = Signal(signed(STATE_W + 1))
-        m.d.comb += rect.eq(Mux(bpo < 0, -bpo, bpo))
-        rect_s = sat(None, rect)
-        k_env = Signal(unsigned(16))
-        m.d.comb += k_env.eq(Mux(rect_s > env, self.env_atk, self.env_rel))
-        frozen = Signal()
-        m.d.comb += frozen.eq(self.freeze | self.freeze_mask.bit_select(band, 1))
-
-        env_add = sadd(env, env, 1)
-
-        def env_consume():
-            with m.If(~frozen):
-                env_add()
-        env_consume.prep = env_add.prep
-
-        # the band filters are the same for both passes: one program on the
-        # pass's input, then the voice (envelope) or carrier (gain, VCA) tail
-        xin = Signal(signed(STATE_W))
-        m.d.comb += xin.eq(Mux(car, xe, xm))
-        path_prog = path_ops(xin)
-        voice_prog = [(k_env, rect_s - env, env_consume)]
-        acc_add = lambda: m.d.sync.__iadd__(acc.eq(acc + p_r))
-        car_prog = [                                              # hp: scratch for kc * bp3
-            (GAIN_SLEW, esrc - gain, sadd(gain, gain, 1)),
-            (kcb, st["bp3"], sadd(hp, 0, 1)),
-            (gain >> VCA_SHIFT, hp >> VCA_SHIFT, acc_add),
-        ]
-        # V/UV + carrier / hiss crossfade, once per sample after the voice pass
-        axc = Signal(signed(STATE_W))
-        m.d.comb += axc.eq(Mux(xc < 0, -xc, xc))
+        # stage 1: operands
+        w1 = Signal(layout)
+        v1 = Signal()
+        ok1 = Signal()
+        m.d.sync += [w1.eq(w0), v1.eq(v0), ok1.eq(~w0.shifted | src_ok)]
+        r1 = Signal(signed(STATE_W))
+        r2 = Signal(signed(STATE_W))
+        r3 = Signal(signed(STATE_W))
+        m.d.comb += [r1.eq(Mux(ok1, rd[0].data, 0)), r2.eq(rd[1].data), r3.eq(rd[2].data)]
+        ar = Signal(signed(STATE_W + 1))
+        m.d.comb += ar.eq(Mux(r1 < 0, -r1, r1))
+        ars = Signal(signed(STATE_W))
+        m.d.comb += ars.eq(Mux(ar > SMAX, SMAX, ar))
+        a_val = Signal(signed(18))
+        b_val = Signal(signed(30))
+        with m.Switch(w1.a):
+            with m.Case(self.A_SEL["imm"]):
+                m.d.comb += a_val.eq(w1.imm)
+            with m.Case(self.A_SEL["env_k"]):
+                m.d.comb += a_val.eq(Mux(ars > r2, self.env_atk, self.env_rel))
+            with m.Case(self.A_SEL["level"]):
+                m.d.comb += a_val.eq(lv["level"] >> SLEW_FRAC)
+            with m.Case(self.A_SEL["dry_level"]):
+                m.d.comb += a_val.eq(lv["dry_level"] >> SLEW_FRAC)
+            with m.Case(self.A_SEL["r3"]):
+                m.d.comb += a_val.eq(r3)
+            with m.Case(self.A_SEL["r3>>10"]):
+                m.d.comb += a_val.eq(r3 >> VCA_SHIFT)
+            with m.Default():
+                m.d.comb += a_val.eq(nz)
         uv = Signal()
         m.d.comb += uv.eq(ehi > (elo >> 2) + (elo >> 3))
-        uv_prog = [
-            (K_CAR_ENV, axc - ce, sadd(ce, ce, 1)),
-            (K_UV, Mux(uv, U_ONE, 0) - u, sadd(u, u, 1)),
-            (nz, ce << 1, sadd(hiss, 0, 2)),
-            (u, hiss - xc, sadd(xe, xc, 1)),
-        ]
+        voc_c = Signal(signed(40))
+        m.d.comb += voc_c.eq(acc >> VOC_SHIFT)
+        with m.Switch(w1.b):
+            with m.Case(self.B_SEL["r1"]):
+                m.d.comb += b_val.eq(r1)
+            with m.Case(self.B_SEL["r1-r2"]):
+                m.d.comb += b_val.eq(r1 - r2)
+            with m.Case(self.B_SEL["abs-r2"]):
+                m.d.comb += b_val.eq(ars - r2)
+            with m.Case(self.B_SEL["r1<<1"]):
+                m.d.comb += b_val.eq(r1 << 1)
+            with m.Case(self.B_SEL["r1>>10"]):
+                m.d.comb += b_val.eq(r1 >> VCA_SHIFT)
+            with m.Case(self.B_SEL["uv-r2"]):
+                m.d.comb += b_val.eq(Mux(uv, U_ONE, 0) - r2)
+            with m.Case(self.B_SEL["voc"]):
+                m.d.comb += b_val.eq(Mux(voc_c > H18, H18, Mux(voc_c < L18, L18, voc_c)))
+            with m.Default():
+                m.d.comb += b_val.eq(x_dry)
+        frozen1 = Signal()
+        m.d.comb += frozen1.eq(w1.frz & (self.freeze | self.freeze_mask.bit_select(w1.band, 1)))
 
-        voc = Signal(signed(18))
-        voc_raw = Signal(signed(40))
-        m.d.comb += voc_raw.eq(acc >> VOC_SHIFT)
-        m.d.comb += voc.eq(Mux(voc_raw > H18, H18, Mux(voc_raw < L18, L18, voc_raw)))
-        out_prog = [
-            (lv["level"] >> SLEW_FRAC, voc, lambda: m.d.sync.__iadd__(ya.eq(p_r))),
-            (lv["dry_level"] >> SLEW_FRAC, x_dry, lambda: m.d.sync.__iadd__(yd.eq(p_r))),
-        ]
+        # stage 2: multiply
+        a_r = Signal(signed(18))
+        b_r = Signal(signed(30))
+        c_r = Signal(signed(STATE_W))
+        w2 = Signal(layout)
+        v2 = Signal()
+        f2 = Signal()
+        m.d.sync += [a_r.eq(a_val), b_r.eq(b_val), c_r.eq(Mux(w1.c3, r3, r2)),
+                     w2.eq(w1), v2.eq(v1), f2.eq(frozen1)]
+        p_r = Signal(signed(48))
+        c3 = Signal(signed(STATE_W))
+        w3 = Signal(layout)
+        v3 = Signal()
+        f3 = Signal()
+        m.d.sync += [p_r.eq(a_r * b_r), c3.eq(c_r), w3.eq(w2), v3.eq(v2), f3.eq(f2)]
+
+        # stage 3: post-op
+        ps = Signal(signed(33))
+        m.d.comb += ps.eq(p_r >> COEF_FRAC)
+        pre = Signal(signed(35))
+        with m.Switch(w3.post):
+            with m.Case(self.POST["add"]):
+                m.d.comb += pre.eq(c3 + ps)
+            with m.Case(self.POST["sub"]):
+                m.d.comb += pre.eq(ps - c3)
+            with m.Case(self.POST["dbl"]):
+                m.d.comb += pre.eq(ps << 1)
+            with m.Default():
+                m.d.comb += pre.eq(ps)
+        res = Signal(signed(STATE_W))
+        m.d.comb += res.eq(Mux(pre > SMAX, SMAX, Mux(pre < SMIN, SMIN, pre)))
+        with m.If(v3):
+            with m.Switch(w3.post):
+                with m.Case(self.POST["acc"]):
+                    m.d.sync += acc.eq(acc + p_r)
+                with m.Case(self.POST["ya"]):
+                    m.d.sync += ya.eq(p_r)
+                with m.Case(self.POST["yd"]):
+                    m.d.sync += yd.eq(p_r)
+        res4 = Signal(signed(STATE_W))
+        held4 = Signal(signed(STATE_W))
+        w4 = Signal(layout)
+        v4 = Signal()
+        f4 = Signal()
+        m.d.sync += [res4.eq(res), held4.eq(c3), w4.eq(w3), v4.eq(v3), f4.eq(f3)]
+
+        # stage 4: write back, V/UV taps (frozen envelopes keep and tap the held value)
+        in_w = Signal()                    # sequencer writes x_m / x_c (pipeline idle)
+        in_addr = Signal(9)
+        in_data = Signal(signed(STATE_W))
+        tap_val = Signal(signed(STATE_W))
+        m.d.comb += tap_val.eq(Mux(f4, held4, res4))
+        with m.If(in_w):
+            m.d.comb += [wr.addr.eq(in_addr), wr.data.eq(in_data), wr.en.eq(1)]
+        with m.Else():
+            m.d.comb += [wr.addr.eq(w4.w), wr.data.eq(res4), wr.en.eq(v4 & w4.we & ~f4)]
+        with m.If(v4):
+            with m.Switch(w4.tap):
+                with m.Case(self.TAP["lo"]):
+                    m.d.sync += elo.eq(elo + tap_val)
+                with m.Case(self.TAP["hi"]):
+                    m.d.sync += ehi.eq(tap_val)
 
         def clamp16(expr):
-            s = Signal(signed(16))
-            with m.If(expr > HI):
-                m.d.comb += s.eq(HI)
-            with m.Elif(expr < LO):
-                m.d.comb += s.eq(LO)
-            with m.Else():
-                m.d.comb += s.eq(expr)
-            return s
-
+            sig = Signal(signed(16))
+            m.d.comb += sig.eq(Mux(expr > HI, HI, Mux(expr < LO, LO, expr)))
+            return sig
         y0 = clamp16((ya + yd) >> 14)
         y2 = clamp16(ya >> 14)
-
-        def emit(prog, prefix, after):
-            """3 states per multiply: latch operands, multiply, consume."""
-            for k, (a, b, consume) in enumerate(prog):
-                last = k + 1 == len(prog)
-                nxt = f"{prefix}{k + 1}_L" if not last else after
-                with m.State(f"{prefix}{k}_L"):
-                    m.d.sync += [a_r.eq(a), b_r.eq(b)]
-                    m.next = f"{prefix}{k}_M"
-                with m.State(f"{prefix}{k}_M"):
-                    if hasattr(consume, "prep"):
-                        consume.prep()
-                    m.next = f"{prefix}{k}_C"
-                with m.State(f"{prefix}{k}_C"):
-                    consume()
-                    if callable(nxt):
-                        nxt()
-                    else:
-                        m.next = nxt
-
-        def unpack(word):
-            return [st[k].eq(word[STATE_W * j: STATE_W * (j + 1)].as_signed())
-                    for j, k in enumerate(ST)]
 
         with m.FSM():
             with m.State("IDLE"):
                 m.d.comb += self.i.ready.eq(1)
                 with m.If(self.i.valid):
                     m.d.sync += [
-                        xm.eq(self.i.payload[0].as_value().as_signed() << IN_SHIFT),
-                        xc.eq(self.i.payload[1].as_value().as_signed() << IN_SHIFT),
                         x_dry.eq(self.i.payload[0].as_value().as_signed()),
-                        acc.eq(0), band.eq(0), car.eq(0), elo.eq(0),
+                        x_car.eq(self.i.payload[1].as_value().as_signed()),
+                        acc.eq(0), elo.eq(0), pc.eq(0),
                         lfsr.eq((lfsr >> 1) ^ Mux(lfsr[0], LFSR_TAPS, 0)),
                     ]
                     m.next = "LV0"
-            slew.emit("LV", "RD")
-            with m.State("RD"):                 # sync RAM read of the band's state
-                m.next = "LD"
-            with m.State("LD"):
-                with m.If(car):
-                    m.d.sync += unpack(crd.data)
-                    m.d.sync += gain.eq(crd.data[STATE_W * 6:].as_signed())
-                    m.d.sync += esrc.eq(Mux(src_ok, erd.data.as_signed(), 0))
+            slew.emit("LV", "IN_M")
+            with m.State("IN_M"):
+                m.d.comb += [in_w.eq(1), in_addr.eq(M.XM), in_data.eq(x_dry << IN_SHIFT)]
+                m.next = "IN_C"
+            with m.State("IN_C"):
+                m.d.comb += [in_w.eq(1), in_addr.eq(M.XC), in_data.eq(x_car << IN_SHIFT)]
+                m.d.sync += pc.eq(1)
+                m.d.comb += urd.addr.eq(0)                  # word 0 ready in RUN's first clock
+                m.next = "RUN"
+            with m.State("RUN"):
+                m.d.comb += v0.eq(1)
+                with m.If(pc == n_code):
+                    m.d.sync += drain.eq(0)
+                    m.next = "DRAIN"
                 with m.Else():
-                    m.d.sync += unpack(mrd.data)
-                    m.d.sync += env.eq(erd.data.as_signed())
-                m.next = "P0_L"
-
-            def after_path():
-                with m.If(car):
-                    m.next = "C0_L"
-                with m.Else():
-                    m.next = "V0_L"
-            emit(path_prog, "P", after_path)
-            emit(voice_prog, "V", "VST")
-            with m.State("VST"):
-                m.d.comb += [mwr.en.eq(1), ewr.en.eq(1)]
-                m.d.sync += band.eq(band + 1)
-                with m.If(band < VSM_LO_N):
-                    m.d.sync += elo.eq(elo + env)
-                with m.If(band == VSM_HI_BAND):
-                    m.d.sync += ehi.eq(env)
-                with m.If(band == n - 1):
-                    m.d.sync += car.eq(1)
-                    m.next = "U0_L"
-                with m.Else():
-                    m.next = "RD"
-            emit(uv_prog, "U", "RD")
-            emit(car_prog, "C", "CST")
-            with m.State("CST"):
-                m.d.comb += cwr.en.eq(1)
-                with m.If(band == n - 1):
-                    m.next = "O0_L"
-                with m.Else():
-                    m.d.sync += band.eq(band + 1)
-                    m.next = "RD"
-            emit(out_prog, "O", "SEND")
+                    m.d.sync += pc.eq(pc + 1)
+            with m.State("DRAIN"):
+                m.d.sync += drain.eq(drain + 1)
+                with m.If(drain == M.WRITE_AT + 1):
+                    m.next = "SEND"
             with m.State("SEND"):
                 m.d.comb += [
                     self.o.valid.eq(1),

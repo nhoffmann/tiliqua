@@ -63,13 +63,11 @@ class ChainTests(unittest.TestCase):
         out = rec["lanes"][:n].astype(np.int64)                      # chain outputs in order
         m = ChainModel(params)
         exp = np.array([m.step(f) for f in frames])
-        # out0 = carrier (in2), read live when the output leaves: sample 0 leaves after
-        # frame 1's carrier was latched (accepted CV jitter, PLAN.md step 7)
-        self.assertTrue(np.array_equal(out[1:, 0], exp[1:, 1]))
-        # 1 sample added since the VSM vocoder (2026-12-10, accepted): the codec takes
-        # sample k's result in frame k + 1
-        self.assertTrue(np.all(rec["stamp"][:n] == np.arange(n) + 1))
-        self.assertTrue(np.array_equal(y[1:n + 1, 3], out[:, 3]))
+        self.assertTrue(np.array_equal(out[:, 0], exp[:, 1]))        # out0 = carrier (in2)
+        # 0 samples added (again since the microcoded vocoder, 2026-12-11; 1 sample
+        # 2026-12-10..11): the codec takes sample k's result in frame k
+        self.assertTrue(np.all(rec["stamp"][:n] == np.arange(n)))
+        self.assertTrue(np.array_equal(y[:n, 3], out[:, 3]))
         bad = np.flatnonzero(out[:, 3] != exp[:, 0])
         self.assertEqual(len(bad), 0, f"first mismatch at {bad[:5]}")
         self.assertGreater(np.abs(out[:, 3]).max(), 10000)            # something actually came out

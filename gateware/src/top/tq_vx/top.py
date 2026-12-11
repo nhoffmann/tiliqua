@@ -21,7 +21,7 @@ TQ-VX: live vocal chain.
            └────┘
 
 mic -> gate -> comp -> drive -> dry + vocoder -> delay -> out
-level -> limiter -> out3. MIDI (TRS): notes play the 4-voice carrier; the
+level -> limiter -> out3. MIDI (TRS): notes play the 6-voice carrier; the
 FX octave (MIDI page) is reserved for performance keys. CC 7 = out level.
 Presets: 16 USER slots A1..B8 + 8 factory sounds F1..F8, holding GATE ..
 DELAY (OUT, MIDI, MISC are global). Program change loads them: bank select

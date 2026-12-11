@@ -8,7 +8,7 @@ tracker, pitch bend.
   bit ``note % 12`` of ``fx_keys`` (held keys) and do not reach the tracker.
   ``fx_octave`` >= 11 disables the split. CC 123 (all notes off) also clears
   ``fx_keys``.
-- **Everything else** goes to the voice tracker (copy of TQ-106's, 4 voices):
+- **Everything else** goes to the voice tracker (copy of TQ-106's, 6 voices):
   ``notes`` / ``gates`` per carrier voice.
 - **Pitch bend:** ``bend`` = tracker bend (-1 .. 1) x ``bend_range``
   semitones, in 1/1024 semitones (carrier pitch units).

@@ -21,7 +21,6 @@ use tiliqua_fw::*;
 use tiliqua_fw::options::*;
 use tiliqua_fw::preset::{self, Action, PresetCtl, PresetStore};
 use opts::{Options, OptionTrait};
-use opts::cc_map::{MidiCcMapper, CcMapMode};
 
 use tiliqua_hal::embedded_graphics::prelude::*;
 
@@ -89,6 +88,11 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
         if sim_step_pages(&mut app.ui.opts) {
             app.ui.external_modify();
         }
+        let key = cc_map_key(&app.ui.opts);
+        if key != app.cc_key {
+            app.cc_key = key;
+            app.cc_map = CcMap::build(&app.ui.opts);
+        }
         let serial_debug = app.ui.opts.misc.serial_debug.value == UsbMidiSerialDebug::On;
         let cc_highlight = app.ui.opts.misc.cc_highlight.value == CcHighlight::On;
 
@@ -121,9 +125,9 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
                 if u8::from(cc) == 0 {
                     app.bank_select = val.into();
                 }
-                if let Some(action) = app.cc_mapper.process(cc.into(), val.into()) {
-                    last_cc_index = Some(action.global_index);
-                    apply_cc_action(&mut app.ui.opts, &action);
+                if let Some(idx) = app.cc_map.lookup(cc.into()) {
+                    last_cc_index = Some(idx);
+                    apply_cc(&mut app.ui.opts, idx, val.into());
                 }
             }
 
@@ -167,19 +171,42 @@ fn global_index(opts: &Opts, opt: &dyn OptionTrait) -> usize {
         .expect("cc_map: option key not found").0
 }
 
-fn apply_cc_action(opts: &mut Opts, action: &opts::cc_map::CcAction) {
-    if let Some(opt) = opts.all_mut().nth(action.global_index) {
-        match action.mode {
-            CcMapMode::Absolute => { opt.set_from_cc(action.cc_value); }
-        }
+/// Absolute CC -> option (the CC range 0..127 spans the option's range).
+fn apply_cc(opts: &mut Opts, global_index: usize, value: u8) {
+    if let Some(opt) = opts.all_mut().nth(global_index) {
+        opt.set_from_cc(value);
     }
 }
 
-/// Fixed CC map for the skeleton; becomes the editable mapping matrix later.
-fn build_cc_mapper(opts: &Opts) -> MidiCcMapper {
-    let mut m = MidiCcMapper::new();
-    m.add(7, global_index(opts, &opts.out.level), CcMapMode::Absolute);
-    m
+/// CC map from the CC-MAP page: per slot (CC number, global option index);
+/// CC 0 = slot off. Small on purpose (8 entries instead of upstream's 128-entry
+/// `MidiCcMapper`, which also had to be rebuilt on the shared stack).
+#[derive(Clone, Copy)]
+struct CcMap([(u8, u16); 8]);
+
+impl CcMap {
+    #[inline(never)]
+    fn build(opts: &Opts) -> Self {
+        let mut m = [(0u8, 0u16); 8];
+        for (i, (cc, target)) in opts.cc_map.slots().into_iter().enumerate() {
+            if let (true, Some(opt)) = (cc != 0, opts.cc_target(target)) {
+                m[i] = (cc, global_index(opts, opt) as u16);
+            }
+        }
+        CcMap(m)
+    }
+
+    /// Option index for `cc` (a later slot wins).
+    fn lookup(&self, cc: u8) -> Option<usize> {
+        self.0.iter().rev().find(|e| e.0 == cc && cc != 0).map(|e| e.1 as usize)
+    }
+}
+
+/// Key of the CC-MAP page values (rebuild the mapper when it changes).
+fn cc_map_key(opts: &Opts) -> u64 {
+    opts.cc_map.slots().iter().fold(0u64, |k, &(cc, t)| {
+        k.wrapping_mul(0x100000001b3).wrapping_add(((cc as u64) << 8) | t as u64)
+    })
 }
 
 static I2C0_BUS: StaticCell<I2cBus<I2c0>> = StaticCell::new();
@@ -190,7 +217,8 @@ struct App {
     ui: Ui,
     vx: Vx,
     params: tiliqua_fw::params::ParamWriter,
-    cc_mapper: MidiCcMapper,
+    cc_map: CcMap,
+    cc_key: u64,
     uptime_ms: u32,
     // raw MIDI words for the `serial-debug` dump, printed by the main loop
     midi_log: heapless::Deque<u32, 16>,
@@ -202,12 +230,14 @@ struct App {
 
 impl App {
     pub fn new(ui: Ui, vx: Vx) -> Self {
-        let cc_mapper = build_cc_mapper(&ui.opts);
+        let cc_map = CcMap::build(&ui.opts);
+        let cc_key = cc_map_key(&ui.opts);
         Self {
             ui,
             vx,
             params: tiliqua_fw::params::ParamWriter::new(),
-            cc_mapper,
+            cc_map,
+            cc_key,
             uptime_ms: 0,
             midi_log: heapless::Deque::new(),
             program_change: false,

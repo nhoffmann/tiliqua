@@ -20,6 +20,7 @@ pub enum Page {
     Delay,
     Out,
     Midi,
+    CcMap,
     Misc,
 }
 
@@ -177,6 +178,86 @@ pub enum SyncRatio {
     #[strum(serialize = "4")]   Four,
 }
 
+/// Vocoder band patterns for the freeze / mute masks (band 1 = lowest; bit
+/// b = band b + 1, as the gateware `freeze_mask` / `mute_mask`).
+#[repr(u8)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
+#[strum(serialize_all = "kebab-case")]
+pub enum BandMask {
+    #[default]
+    Off,
+    /// bands 1-4
+    Lows,
+    /// bands 5-10
+    Mids,
+    /// bands 11-16
+    Highs,
+    /// bands 1-8
+    LowHalf,
+    /// bands 9-16
+    HighHalf,
+    /// bands 1, 3, 5, ...
+    Odd,
+    /// bands 2, 4, 6, ...
+    Even,
+    /// bands 1, 4, 7, ...
+    Third,
+    /// all but bands 1-4
+    NoLows,
+    /// all but bands 11-16
+    NoHighs,
+}
+
+impl BandMask {
+    pub fn bits(self) -> i32 {
+        match self {
+            Self::Off => 0,
+            Self::Lows => 0x000F,
+            Self::Mids => 0x03F0,
+            Self::Highs => 0xFC00,
+            Self::LowHalf => 0x00FF,
+            Self::HighHalf => 0xFF00,
+            Self::Odd => 0x5555,
+            Self::Even => 0xAAAA,
+            Self::Third => 0x9249,
+            Self::NoLows => 0xFFF0,
+            Self::NoHighs => 0x03FF,
+        }
+    }
+}
+
+/// CC-MAP targets: the options a MIDI CC can drive (absolute, the CC range
+/// 0..127 spans the option's range).
+#[repr(u8)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
+#[strum(serialize_all = "kebab-case")]
+pub enum CcTarget {
+    #[default]
+    Off,
+    OutLevel,
+    MixDry,
+    MixVocoder,
+    GateThreshold,
+    CompThreshold,
+    DriveGain,
+    DriveBias,
+    DriveMix,
+    CarTranspose,
+    CarFine,
+    CarSpread,
+    CarLevel,
+    CarPw,
+    CarSub,
+    CarNoise,
+    VocLevel,
+    VocAttack,
+    VocRelease,
+    VocShift,
+    DelayTime,
+    DelayFeedback,
+    DelayLevel,
+}
+
 /// Performance octave (key range split): MIDI octave reserved for FX keys.
 #[repr(u8)]
 #[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
@@ -250,6 +331,8 @@ int_params!(DelayMsParams<u16>    { step: 10, min: 0, max: 21800, format: IntFor
 
 // MIDI
 int_params!(BendRangeParams<u8>   { step: 1, min: 0, max: 24 });
+// CC number, 0 = slot off (CC 0 is bank select)
+int_params!(CcNumParams<u8>       { step: 1, min: 0, max: 119 });
 
 #[derive(OptionPage, Clone)]
 pub struct HelpOpts {
@@ -340,6 +423,10 @@ pub struct CarrierOpts {
     pub spread: IntOption<SpreadParams>,
     #[option(8192)]
     pub level: IntOption<UnitParams>,
+    /// scale the level down by the sum of the active sources (saw + pulse +
+    /// sub + noise), so mixing sources doesn't clip; saw alone is unchanged
+    #[option]
+    pub auto_level: EnumOption<OnOffDefaultOn>,
     #[option]
     pub saw: EnumOption<OnOffDefaultOn>,
     #[option]
@@ -352,6 +439,24 @@ pub struct CarrierOpts {
     pub noise: IntOption<UnitParams>,
     #[option]
     pub source: EnumOption<CarrierSource>,
+}
+
+impl CarrierOpts {
+    /// Raw carrier level (gateware `level`, 32768 = 1.0). With auto level the
+    /// menu level is divided by the sum of the active sources (saw / pulse
+    /// peak at half scale per voice when on, sub / noise by their gain,
+    /// 32768 = 1.0); never boosted, so saw alone keeps the menu level.
+    pub fn level_raw(&self) -> i32 {
+        let level = self.level.value as i64;
+        let sum = if self.auto_level.value == OnOffDefaultOn::On {
+            (self.saw.value == OnOffDefaultOn::On) as i64 * 32768
+                + (self.pulse.value == OnOff::On) as i64 * 32768
+                + self.sub.value as i64 + self.noise.value as i64
+        } else {
+            32768
+        };
+        (level * 32768 / sum.max(32768)).min(65535) as i32
+    }
 }
 
 #[derive(OptionPage, Clone)]
@@ -368,6 +473,10 @@ pub struct VocoderOpts {
     pub rotate: EnumOption<OnOff>,
     #[option]
     pub freeze: EnumOption<OnOff>,
+    #[option]
+    pub freeze_bands: EnumOption<BandMask>,
+    #[option]
+    pub mute_bands: EnumOption<BandMask>,
 }
 
 #[derive(OptionPage, Clone)]
@@ -421,6 +530,85 @@ pub struct MidiOpts {
     pub bend_range: IntOption<BendRangeParams>,
 }
 
+// MIDI CC map (rig setting, not in presets): 8 slots of CC number (0 = off)
+// and target. Default: CC 7 -> out level.
+#[derive(OptionPage, Clone)]
+pub struct CcMapOpts {
+    #[option(7)]
+    pub cc1: IntOption<CcNumParams>,
+    #[option(CcTarget::OutLevel)]
+    pub to1: EnumOption<CcTarget>,
+    #[option(0)]
+    pub cc2: IntOption<CcNumParams>,
+    #[option]
+    pub to2: EnumOption<CcTarget>,
+    #[option(0)]
+    pub cc3: IntOption<CcNumParams>,
+    #[option]
+    pub to3: EnumOption<CcTarget>,
+    #[option(0)]
+    pub cc4: IntOption<CcNumParams>,
+    #[option]
+    pub to4: EnumOption<CcTarget>,
+    #[option(0)]
+    pub cc5: IntOption<CcNumParams>,
+    #[option]
+    pub to5: EnumOption<CcTarget>,
+    #[option(0)]
+    pub cc6: IntOption<CcNumParams>,
+    #[option]
+    pub to6: EnumOption<CcTarget>,
+    #[option(0)]
+    pub cc7: IntOption<CcNumParams>,
+    #[option]
+    pub to7: EnumOption<CcTarget>,
+    #[option(0)]
+    pub cc8: IntOption<CcNumParams>,
+    #[option]
+    pub to8: EnumOption<CcTarget>,
+}
+
+impl CcMapOpts {
+    /// (CC number, target) per slot.
+    pub fn slots(&self) -> [(u8, CcTarget); 8] {
+        [(self.cc1.value, self.to1.value), (self.cc2.value, self.to2.value),
+         (self.cc3.value, self.to3.value), (self.cc4.value, self.to4.value),
+         (self.cc5.value, self.to5.value), (self.cc6.value, self.to6.value),
+         (self.cc7.value, self.to7.value), (self.cc8.value, self.to8.value)]
+    }
+}
+
+impl Opts {
+    /// The option a CC-MAP target drives.
+    pub fn cc_target(&self, t: CcTarget) -> Option<&dyn OptionTrait> {
+        Some(match t {
+            CcTarget::Off => return None,
+            CcTarget::OutLevel => &self.out.level,
+            CcTarget::MixDry => &self.mix.dry,
+            CcTarget::MixVocoder => &self.mix.vocoder,
+            CcTarget::GateThreshold => &self.gate.threshold,
+            CcTarget::CompThreshold => &self.comp.threshold,
+            CcTarget::DriveGain => &self.drive.gain,
+            CcTarget::DriveBias => &self.drive.bias,
+            CcTarget::DriveMix => &self.drive.mix,
+            CcTarget::CarTranspose => &self.carrier.transpose,
+            CcTarget::CarFine => &self.carrier.fine,
+            CcTarget::CarSpread => &self.carrier.spread,
+            CcTarget::CarLevel => &self.carrier.level,
+            CcTarget::CarPw => &self.carrier.pw,
+            CcTarget::CarSub => &self.carrier.sub,
+            CcTarget::CarNoise => &self.carrier.noise,
+            CcTarget::VocLevel => &self.vocoder.level,
+            CcTarget::VocAttack => &self.vocoder.attack,
+            CcTarget::VocRelease => &self.vocoder.release,
+            CcTarget::VocShift => &self.vocoder.shift,
+            CcTarget::DelayTime => &self.delay.time,
+            CcTarget::DelayFeedback => &self.delay.feedback,
+            CcTarget::DelayLevel => &self.delay.level,
+        })
+    }
+}
+
 #[derive(OptionPage, Clone)]
 pub struct MiscOpts {
     #[option]
@@ -458,6 +646,8 @@ pub struct Opts {
     pub out: OutOpts,
     #[page(Page::Midi)]
     pub midi: MidiOpts,
+    #[page(Page::CcMap)]
+    pub cc_map: CcMapOpts,
     #[page(Page::Misc)]
     pub misc: MiscOpts,
 }

@@ -22,9 +22,10 @@ TQ-VX: live vocal chain.
 
 mic -> gate -> comp -> drive -> dry + vocoder -> delay -> out
 level -> limiter -> out3. MIDI (TRS): notes play the 6-voice carrier; the
-FX octave (MIDI page) is reserved for performance keys. CC 7 = out level.
+FX octave (MIDI page) is reserved for performance keys. CC-MAP page: 8
+slots CC number (0 = off) -> target, default CC 7 = out level.
 Presets: 16 USER slots A1..B8 + 8 factory sounds F1..F8, holding GATE ..
-DELAY (OUT, MIDI, MISC are global). Program change loads them: bank select
+DELAY (OUT, MIDI, CC-MAP, MISC are global). Program change loads them: bank select
 (CC 0) 0 = USER (program 0-15), 1 = factory (program 0-7).
 
     .. code-block:: text
@@ -35,13 +36,16 @@ DELAY (OUT, MIDI, MISC are global). Program change loads them: bank select
         GATE     threshold hold attack release range, chop (ms duty edge)
         COMP     threshold ratio attack release makeup
         DRIVE    mode gain bias mix trim auto-trim bits decimate
-        CARRIER  transpose fine spread level saw pulse pw sub noise source
-        VOCODER  level attack release shift rotate freeze
+        CARRIER  transpose fine spread level auto-level (divide by the
+                 sources' sum) saw pulse pw sub noise source
+        VOCODER  level attack release shift rotate freeze, freeze-bands
+                 mute-bands (lows mids highs halves odd even ...)
         MIX      dry vocoder
         DELAY    time feedback (to 200%: runaway) level freeze,
                  in1 (menu/cv/clock/midi) cv-min cv-max ratio
         OUT      level, limiter ceiling / release
         MIDI     channel fx-octave bend-range
+        CC-MAP   cc1 to1 .. cc8 to8 (CC number, target option)
         MISC     cc-highlight serial-debug save-opts wipe-opts
 
 Performance keys (MIDI page fx-octave, default C2..B2), active while held;

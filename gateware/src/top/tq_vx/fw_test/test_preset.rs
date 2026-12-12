@@ -128,7 +128,7 @@ fn record_covers_every_sound_option() {
     want.sort();
     got.sort();
     assert_eq!(got, want, "sound_layout! must list every option of the sound pages");
-    assert_eq!(got.len(), 48);
+    assert_eq!(got.len(), 51);
     // largest possible record (every value at its widest) still well inside BLOB_MAX
     assert!(record(&o).len() < BLOB_MAX / 2, "record {} B", record(&o).len());
 }
@@ -523,4 +523,85 @@ fn cancelled_write_returns_to_the_factory_sound() {
     assert_eq!(c.step(0, F3, true, true, false, false), Action::Show(A3));
     assert_eq!(c.step(ARM_TIMEOUT_MS + 1, A3, true, false, false, false), Action::Show(F3));
     assert_eq!(c.step(ARM_TIMEOUT_MS + 5, F3, true, false, false, false), Action::None);
+}
+
+// --- firmware-only features (2026-12-12): carrier auto level, band masks, CC map
+
+#[test]
+fn carrier_auto_level() {
+    use crate::options::{OnOff, OnOffDefaultOn};
+    let mut o = Opts::default();
+    let c = &mut o.carrier;
+    assert_eq!(c.level_raw(), 8192, "saw alone: menu level unchanged");
+    c.pulse.value = OnOff::On;
+    assert_eq!(c.level_raw(), 4096, "saw + pulse: halved");
+    c.sub.value = 16384;
+    c.noise.value = 16384;
+    assert_eq!(c.level_raw(), 8192 * 32768 / (3 * 32768), "saw + pulse + sub + noise");
+    c.auto_level.value = OnOffDefaultOn::Off;
+    assert_eq!(c.level_raw(), 8192, "auto off: menu level");
+    c.auto_level.value = OnOffDefaultOn::On;
+    c.saw.value = OnOffDefaultOn::Off;
+    c.pulse.value = OnOff::Off;
+    c.sub.value = 8192;
+    c.noise.value = 0;
+    assert_eq!(c.level_raw(), 8192, "never boosted");
+    c.level.value = 32768;
+    c.saw.value = OnOffDefaultOn::On;
+    c.auto_level.value = OnOffDefaultOn::Off;
+    assert_eq!(c.level_raw(), 32768);
+}
+
+#[test]
+fn band_masks() {
+    use crate::options::BandMask;
+    use strum::IntoEnumIterator;
+    assert_eq!(BandMask::Off.bits(), 0);
+    for m in BandMask::iter() {
+        assert!(m.bits() >= 0 && m.bits() <= 0xFFFF);
+    }
+    assert_eq!(BandMask::Lows.bits() | BandMask::Mids.bits() | BandMask::Highs.bits(), 0xFFFF);
+    assert_eq!(BandMask::Lows.bits() & BandMask::Mids.bits(), 0);
+    assert_eq!(BandMask::Odd.bits() ^ BandMask::Even.bits(), 0xFFFF);
+    assert_eq!(BandMask::LowHalf.bits() ^ BandMask::HighHalf.bits(), 0xFFFF);
+    assert_eq!(BandMask::NoLows.bits(), 0xFFFF & !BandMask::Lows.bits());
+    assert_eq!(BandMask::NoHighs.bits(), 0xFFFF & !BandMask::Highs.bits());
+    assert_eq!(BandMask::Third.bits().count_ones(), 6);   // bands 1, 4, 7, 10, 13, 16
+}
+
+#[test]
+fn cc_map_targets() {
+    use crate::options::CcTarget;
+    use strum::IntoEnumIterator;
+    let o = Opts::default();
+    // every target but Off is an existing option, and no two targets share one
+    let mut keys = Vec::new();
+    for t in CcTarget::iter() {
+        match o.cc_target(t) {
+            None => assert!(t == CcTarget::Off),
+            Some(opt) => {
+                let k = opt.key().value();
+                assert!(o.all().any(|x| x.key().value() == k));
+                keys.push(k);
+            }
+        }
+    }
+    let n = keys.len();
+    keys.sort();
+    keys.dedup();
+    assert_eq!(keys.len(), n);
+    // default map: CC 7 -> out level, other slots off
+    let s = o.cc_map.slots();
+    assert!(s[0] == (7, CcTarget::OutLevel));
+    assert!(s[1..].iter().all(|&(cc, _)| cc == 0));
+}
+
+#[test]
+fn cc_map_not_in_presets() {
+    // the CC map is a rig setting: not part of the preset record
+    let o = Opts::default();
+    let sound: Vec<u32> = sound_options(&o).map(|x| x.key().value()).collect();
+    for opt in o.cc_map.options() {
+        assert!(!sound.contains(&opt.key().value()));
+    }
 }

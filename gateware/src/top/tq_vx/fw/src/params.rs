@@ -143,8 +143,10 @@ impl ParamWriter {
         self.put(vx, P_CAR_FINE, v, || v * 1024 / 100);
         let v = k.spread.value as i32;
         self.put(vx, P_CAR_SPREAD, v, || (v * 1024 / 100).min(16383));
-        let v = k.level.value as i32;
-        self.put(vx, P_CAR_LEVEL, v, || v.min(65535));
+        // level (with auto level, see `CarrierOpts::level_raw`); the raw value is
+        // its own key: it depends on level, auto, saw, pulse, sub and noise
+        let v = k.level_raw();
+        self.put(vx, P_CAR_LEVEL, v, || v);
         let v = on_d(k.saw.value);
         self.put(vx, P_CAR_SAW_EN, v, || v);
         let v = on(k.pulse.value);
@@ -174,8 +176,10 @@ impl ParamWriter {
         self.put(vx, P_VOC_ROTATE, v, || v);
         let v = on(w.freeze.value);
         self.put(vx, P_VOC_FREEZE, v, || v);
-        self.put(vx, P_VOC_FREEZE_MASK, 0, || 0);
-        self.put(vx, P_VOC_MUTE_MASK, 0, || 0);
+        let v = w.freeze_bands.value.bits();
+        self.put(vx, P_VOC_FREEZE_MASK, v, || v);
+        let v = w.mute_bands.value.bits();
+        self.put(vx, P_VOC_MUTE_MASK, v, || v);
 
         // Mix: dry voice into the vocoder output (Q14)
         let v = o.mix.dry.value;

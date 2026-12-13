@@ -18,14 +18,13 @@ pub const NAMES: [&str; N] = [
 pub fn apply(o: &mut Opts, i: usize) {
     preset::reset(o);
     match i {
-        // classic vocoder: clean, voice only through the bands, short echo
+        // classic vocoder: clean, voice only through the bands, no delay
+        // (user, 2026-12-13: also the lab's plain-vocoder reference, vx_lab `vocoder_f1*`)
         0 => {
             o.drive.gain.value = 0;
             o.mix.dry.value = 0;
             o.carrier.sub.value = 8192;
-            o.delay.time.value = 300;
-            o.delay.feedback.value = 30;
-            o.delay.level.value = 15;
+            o.delay.level.value = 0;
         }
         // robot: octave-down square, instant envelopes (buzz), hard edge, dry off
         1 => {

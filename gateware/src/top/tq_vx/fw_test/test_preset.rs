@@ -332,6 +332,16 @@ fn factory_sounds_are_distinct_and_survive_a_round_trip() {
 }
 
 #[test]
+fn factory_f1_is_a_plain_vocoder_without_delay() {
+    // the lab's plain-vocoder reference (vx_lab `vocoder_f1*`, user 2026-12-13)
+    let mut o = Opts::default();
+    crate::factory::apply(&mut o, 0);
+    assert_eq!(o.delay.level.value, 0);
+    assert_eq!(o.mix.dry.value, 0);
+    assert_eq!(o.drive.gain.value, 0);
+}
+
+#[test]
 fn factory_values_are_reachable_from_the_menu() {
     // every value must be one the encoder can produce: ticking down to the
     // minimum and back up reaches it exactly (in range, on the step grid)

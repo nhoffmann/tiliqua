@@ -128,7 +128,7 @@ fn record_covers_every_sound_option() {
     want.sort();
     got.sort();
     assert_eq!(got, want, "sound_layout! must list every option of the sound pages");
-    assert_eq!(got.len(), 51);
+    assert_eq!(got.len(), 52);
     // largest possible record (every value at its widest) still well inside BLOB_MAX
     assert!(record(&o).len() < BLOB_MAX / 2, "record {} B", record(&o).len());
 }
@@ -560,6 +560,19 @@ fn carrier_auto_level() {
     c.saw.value = OnOffDefaultOn::On;
     c.auto_level.value = OnOffDefaultOn::Off;
     assert_eq!(c.level_raw(), 32768);
+}
+
+#[test]
+fn carrier_unison_level() {
+    use crate::options::{OnOff, OnOffDefaultOn};
+    let mut o = Opts::default();
+    let c = &mut o.carrier;
+    c.unison.value = OnOff::On;
+    assert_eq!(c.level_raw(), 8192 * 13 / 32, "unison: -7.8 dB");
+    c.pulse.value = OnOff::On;
+    assert_eq!(c.level_raw(), 4096 * 13 / 32, "unison + saw + pulse");
+    c.auto_level.value = OnOffDefaultOn::Off;
+    assert_eq!(c.level_raw(), 8192, "auto off: menu level, no unison scaling");
 }
 
 #[test]

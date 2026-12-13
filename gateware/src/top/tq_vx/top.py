@@ -36,8 +36,9 @@ DELAY (OUT, MIDI, CC-MAP, MISC are global). Program change loads them: bank sele
         GATE     threshold hold attack release range, chop (ms duty edge)
         COMP     threshold ratio attack release makeup
         DRIVE    mode gain bias mix trim auto-trim bits decimate
-        CARRIER  transpose fine spread level auto-level (divide by the
-                 sources' sum) saw pulse pw sub noise source
+        CARRIER  transpose fine spread unison (all voices on the last
+                 note; with spread: detuned stack) level auto-level
+                 (divide by the sources' sum) saw pulse pw sub noise source
         VOCODER  level attack release shift rotate freeze, freeze-bands
                  mute-bands (lows mids highs halves odd even ...)
         MIX      dry vocoder

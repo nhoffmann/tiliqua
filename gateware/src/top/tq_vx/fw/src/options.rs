@@ -256,6 +256,7 @@ pub enum CcTarget {
     DelayTime,
     DelayFeedback,
     DelayLevel,
+    CarUnison,
 }
 
 /// Performance octave (key range split): MIDI octave reserved for FX keys.
@@ -421,6 +422,9 @@ pub struct CarrierOpts {
     pub fine: IntOption<CentsParams>,
     #[option(0)]
     pub spread: IntOption<SpreadParams>,
+    /// all six voices on the last note (mono); with `spread` one detuned stack
+    #[option]
+    pub unison: EnumOption<OnOff>,
     #[option(8192)]
     pub level: IntOption<UnitParams>,
     /// scale the level down by the sum of the active sources (saw + pulse +
@@ -446,6 +450,9 @@ impl CarrierOpts {
     /// menu level is divided by the sum of the active sources (saw / pulse
     /// peak at half scale per voice when on, sub / noise by their gain,
     /// 32768 = 1.0); never boosted, so saw alone keeps the menu level.
+    /// Unison (auto level only): x 13/32 (-7.8 dB = 1 / sqrt(6)), six detuned
+    /// voices summing like noise, so a unison note is about as loud as one
+    /// voice (at spread 0 the voices may be in phase and louder).
     pub fn level_raw(&self) -> i32 {
         let level = self.level.value as i64;
         let sum = if self.auto_level.value == OnOffDefaultOn::On {
@@ -455,7 +462,11 @@ impl CarrierOpts {
         } else {
             32768
         };
-        (level * 32768 / sum.max(32768)).min(65535) as i32
+        let mut raw = level * 32768 / sum.max(32768);
+        if self.auto_level.value == OnOffDefaultOn::On && self.unison.value == OnOff::On {
+            raw = raw * 13 / 32;
+        }
+        raw.min(65535) as i32
     }
 }
 
@@ -605,6 +616,7 @@ impl Opts {
             CcTarget::DelayTime => &self.delay.time,
             CcTarget::DelayFeedback => &self.delay.feedback,
             CcTarget::DelayLevel => &self.delay.level,
+            CcTarget::CarUnison => &self.carrier.unison,
         })
     }
 }

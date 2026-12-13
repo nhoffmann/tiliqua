@@ -143,6 +143,9 @@ impl ParamWriter {
         self.put(vx, P_CAR_FINE, v, || v * 1024 / 100);
         let v = k.spread.value as i32;
         self.put(vx, P_CAR_SPREAD, v, || (v * 1024 / 100).min(16383));
+        // unison lives in the MIDI front end (voice tracker); level_raw compensates
+        let v = on(k.unison.value);
+        self.put(vx, P_MIDI_UNISON, v, || v);
         // level (with auto level, see `CarrierOpts::level_raw`); the raw value is
         // its own key: it depends on level, auto, saw, pulse, sub and noise
         let v = k.level_raw();

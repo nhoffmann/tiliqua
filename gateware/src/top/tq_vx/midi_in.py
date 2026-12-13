@@ -9,9 +9,7 @@ tracker, pitch bend.
   ``fx_octave`` >= 11 disables the split. CC 123 (all notes off) also clears
   ``fx_keys``.
 - **Everything else** goes to the voice tracker (copy of TQ-106's, 6 voices):
-  ``notes`` / ``gates`` per carrier voice. ``unison`` (2026-12-14): every note
-  goes to all voices (last-note priority, mono); with the carrier ``spread``
-  the six voices become one detuned stack.
+  ``notes`` / ``gates`` per carrier voice.
 - **Pitch bend:** ``bend`` = tracker bend (-1 .. 1) x ``bend_range``
   semitones, in 1/1024 semitones (carrier pitch units).
 """
@@ -33,7 +31,6 @@ class VxMidi(wiring.Component):
     i: In(stream.Signature(MidiMessage))
     fx_octave: In(unsigned(4), init=3)          # notes 36 .. 47 (C2 .. B2)
     bend_range: In(unsigned(5), init=2)         # semitones
-    unison: In(1, init=0)                       # all voices on the last note
     fx_keys: Out(unsigned(12))
     bend: Out(signed(16))                       # 1/1024 semitones
 
@@ -46,7 +43,6 @@ class VxMidi(wiring.Component):
     def elaborate(self, platform):
         m = Module()
         m.submodules.tracker = trk = JunoVoiceTracker(max_voices=self.n)
-        m.d.comb += trk.unison.eq(self.unison)
 
         msg = self.i.payload
         kind = msg.status.kind

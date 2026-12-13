@@ -74,15 +74,6 @@ class MidiTests(unittest.TestCase):
         self.assertEqual(s[0][0], 0)
         self.assertIn(36, s[0][1])
 
-    def test_unison(self):
-        # one note gates all six voices; a new note moves them all (mono, last note)
-        s = run([note_on(60), note_on(64), note_off(64)], unison=1)
-        self.assertEqual(s[0][1], [60] * 6)
-        self.assertEqual(s[0][2], [1] * 6)
-        self.assertEqual(s[1][1], [64] * 6)
-        self.assertEqual(s[1][2], [1] * 6)
-        self.assertEqual(s[2][2], [0] * 6)
-
     def test_all_notes_off_clears_fx(self):
         s = run([note_on(40), msg(0xB0, 123, 0)])
         self.assertEqual(s[0][0], 1 << 4)

@@ -6,7 +6,7 @@
 """
 MIDI voice tracking for the TQ-VX carrier: copy of TQ-106's
 ``tq_106/juno_tracker.py`` (``JunoVoiceTracker``), unchanged. TQ-106's notes
-below; in TQ-VX it drives the 6 carrier voices (``unison`` from the MIDI page, 2026-12-14).
+below; in TQ-VX it drives the 4 carrier voices (``unison`` unused for now).
 
 MIDI voice tracking, allocation and culling for the Juno port.
 

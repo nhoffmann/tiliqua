@@ -66,7 +66,7 @@ macro_rules! sound_layout {
                             chop_edge]);
         $m!(comp: CompOpts [threshold, ratio, attack, release, makeup]);
         $m!(drive: DriveOpts [mode, gain, bias, mix, trim, auto_trim, bits, decimate]);
-        $m!(carrier: CarrierOpts [transpose, fine, spread, unison, level, auto_level, saw, pulse, pw, sub,
+        $m!(carrier: CarrierOpts [transpose, fine, spread, level, auto_level, saw, pulse, pw, sub,
                                   noise, source]);
         $m!(vocoder: VocoderOpts [level, attack, release, shift, rotate, freeze, freeze_bands,
                                   mute_bands]);

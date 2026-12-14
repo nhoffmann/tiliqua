@@ -213,11 +213,13 @@ impl ParamWriter {
 
         // Output: level, limiter (inf:1, instant attack)
         let u = &o.out;
-        // master level = the limiter's makeup (log domain, slewed in gateware):
-        // log2(level) in Q8 octaves, 0 -> -16 octaves (silent)
+        // master level + MIX push = the limiter's makeup (log domain, slewed in
+        // gateware; it counts in the limiter's detection, so the ceiling holds):
+        // log2(level) in Q8 octaves + push, 0 -> -16 octaves (silent)
         let v = u.level.value as i32;
-        self.put(vx, P_LIM_MAKEUP, v, || if v <= 0 { -4096 } else {
-            ((v as f32 / 32768.0).log2() * OCT).round() as i32 });
+        let push = o.mix.push.value as i32;
+        self.put(vx, P_LIM_MAKEUP, v | (push << 17), || if v <= 0 { -4096 } else {
+            ((v as f32 / 32768.0).log2() * OCT).round() as i32 + db_to_lg(push as f32) });
         let v = u.ceiling.value as i32;
         self.put(vx, P_LIM_THRESHOLD, v, || db_to_lg(v as f32 / 10.0));
         self.put(vx, P_LIM_SLOPE, 256, || 256);

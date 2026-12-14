@@ -9,7 +9,10 @@ Q8: 256 = one octave = 6.02 dB, 0 = full scale):
 
 1. Level: ``lg = log2(|x| / 32768)`` - leading-one position plus a 256-entry
    table for the mantissa; ``|x| = 0`` -> ``LG_MIN`` (-16 octaves).
-2. Static curve: ``over = lg - threshold``; gain reduction
+2. Static curve: ``over = lg - threshold`` (``+ (mk >> 6)``, this sample's
+   slewed makeup, on ``pre`` channels: the limiter, so its ceiling holds at the
+   output however hard the makeup pushes; before 2026-12-15 a positive makeup
+   was applied after the detection and clipped instead); gain reduction
    ``gc = (over * slope) >> 8`` above the threshold, else 0. ``slope`` = 1 - 1/ratio
    (Q8: 0 = 1:1, 128 = 2:1, 192 = 4:1, 256 = inf:1 limiting).
 3. Smoothing (log domain): ``gs`` (Q16 = Q8 << 8) moves toward ``gc``:
@@ -28,8 +31,9 @@ makeup +6 dB; ranges reach heavy squash (inf:1, instant attack, +24 dB
 makeup). Limiter: inf:1 with instant attack on the current sample, so a
 peak is pulled to the ceiling within the same sample - overshoot at most the
 log table resolution (<= 0.05 dB: the mantissa index truncates), so no soft
-clipper is needed; ``threshold`` = ceiling
-(-0.5 dBFS default), release 50 ms.
+clipper is needed; ``threshold`` = ceiling at the output, makeup included
+(-0.5 dBFS default), release 50 ms; the makeup (master level + push, up to
++24 dB) drives the signal into it.
 
 ``DynamicsModel`` is the bit-exact reference; ``Dynamics`` the block (single
 ASQ stream; telemetry ``gr`` = gain reduction Q8 for meters / CV);
@@ -71,8 +75,10 @@ def coef_for_ms(ms, fs=48000):
 
 COMP_DEFAULTS = dict(threshold=db_to_lg(-24), slope=192, attack=coef_for_ms(1.0),
                      release=coef_for_ms(100.0), makeup=db_to_lg(6))
+# ``pre`` (static, not a parameter): the makeup counts in the detection, so the
+# threshold holds at the output however hard the makeup pushes (limiter)
 LIMIT_DEFAULTS = dict(threshold=db_to_lg(-0.5), slope=256, attack=INSTANT,
-                      release=coef_for_ms(50.0), makeup=0)
+                      release=coef_for_ms(50.0), makeup=0, pre=True)
 
 
 def log2_q8(ax):
@@ -104,14 +110,14 @@ class DynamicsModel:
     def step(self, x, **params):
         p = self.p
         p.update(params)
+        diff = (min(p["makeup"], MAX_OCT * OCT) << MK_FRAC) - self.mk
+        self.mk += (diff + (1 << MK_SHIFT) - 1) >> MK_SHIFT if diff > 0 else diff >> MK_SHIFT
         lg = log2_q8(min(abs(x), HI))
-        over = lg - p["threshold"]
+        over = lg - p["threshold"] + ((self.mk >> MK_FRAC) if p.get("pre") else 0)
         gc = (over * min(p["slope"], 256)) >> 8 if over > 0 else 0
         diff = (gc << 8) - self.gs
         k = p["attack"] if diff > 0 else p["release"]
         self.gs += (diff * min(k, INSTANT)) >> 16
-        diff = (min(p["makeup"], MAX_OCT * OCT) << MK_FRAC) - self.mk
-        self.mk += (diff + (1 << MK_SHIFT) - 1) >> MK_SHIFT if diff > 0 else diff >> MK_SHIFT
         g = (self.mk >> MK_FRAC) - (self.gs >> 8)
         lin = exp2_q16(g)
         y = min(max((x * lin + (1 << 15)) >> 16, LO), HI)
@@ -219,7 +225,7 @@ class DynamicsBank(wiring.Component):
         slope_in = sel("slope")
         m.d.comb += slope.eq(Mux(slope_in > 256, 256, slope_in))
         over = Signal(signed(15))
-        m.d.comb += over.eq(lg - sel("threshold"))
+        pre = Array(Const(int(bool(d.get("pre"))), 1) for d in self.defaults_list)[ch]
         diff = Signal(signed(25))
         m.d.comb += diff.eq((gc << 8) - gs)
         kraw = Signal(unsigned(17))
@@ -232,6 +238,9 @@ class DynamicsBank(wiring.Component):
         mk_n = Signal(signed(13 + MK_FRAC))
         m.d.comb += mk_n.eq(mk + Mux(mk_diff > 0, (mk_diff + ((1 << MK_SHIFT) - 1)) >> MK_SHIFT,
                                      mk_diff >> MK_SHIFT))
+        # makeup in the detection (``pre`` channels): the makeup slewed this
+        # sample (mk_n; mk itself updates in GAIN)
+        m.d.comb += over.eq(lg - sel("threshold") + Mux(pre, mk_n >> MK_FRAC, 0))
         m.d.comb += erd.addr.eq(g[:8])
         oct_i = Signal(signed(8))
         m.d.comb += oct_i.eq(g >> 8)

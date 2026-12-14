@@ -128,7 +128,7 @@ fn record_covers_every_sound_option() {
     want.sort();
     got.sort();
     assert_eq!(got, want, "sound_layout! must list every option of the sound pages");
-    assert_eq!(got.len(), 54);
+    assert_eq!(got.len(), 55);
     // largest possible record (every value at its widest) still well inside BLOB_MAX
     assert!(record(&o).len() < BLOB_MAX / 2, "record {} B", record(&o).len());
 }
@@ -343,6 +343,7 @@ fn factory_f1_is_a_plain_vocoder_without_delay() {
     assert_eq!(o.mix.bass.value, 50);
     assert_eq!(o.mix.bass_follow.value, 100);
     assert_eq!(o.mix.saturate.value, 10);
+    assert_eq!(o.mix.push.value, 24);
 }
 
 #[test]

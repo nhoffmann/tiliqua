@@ -21,7 +21,8 @@ pub fn apply(o: &mut Opts, i: usize) {
         // classic vocoder: clean, voice only through the bands, no delay
         // (user, 2026-12-13: also the lab's plain-vocoder reference, vx_lab `vocoder_f1*`).
         // Fuller (user by ear, 2026-12-14): more sub, 40 ms release, bass
-        // channel ~-6 dB under the vocoder following the voice, light saturation.
+        // channel ~-6 dB under the vocoder following the voice, light saturation,
+        // +24 dB into the limiter (real limiting, user 2026-12-15).
         0 => {
             o.drive.gain.value = 0;
             o.mix.dry.value = 0;
@@ -29,6 +30,7 @@ pub fn apply(o: &mut Opts, i: usize) {
             o.vocoder.release.value = 40;
             o.mix.bass.value = 50;
             o.mix.saturate.value = 10;
+            o.mix.push.value = 24;
             o.delay.level.value = 0;
         }
         // robot: octave-down square, instant envelopes (buzz), hard edge, dry off

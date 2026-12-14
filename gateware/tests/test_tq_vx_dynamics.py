@@ -90,6 +90,18 @@ class CurveTests(unittest.TestCase):
         yq, _ = dynamics_model(q, defaults=LIMIT_DEFAULTS)
         self.assertTrue(np.array_equal(yq, q))
 
+    def test_limiter_push_limits_instead_of_clipping(self):
+        """Makeup +24 dB into the limiter (pushed F1): the makeup counts in
+        the detection, so the output stays at the ceiling (no clipping) and the
+        limiter reduces gain; quiet passages come up by the full push."""
+        n = FS
+        x = np.concatenate([sine(n, 4000), sine(n, 120)])           # -18 / -49 dBFS
+        y, gr = dynamics_model(x, defaults=dict(LIMIT_DEFAULTS, makeup=db_to_lg(24)))
+        ceiling = 32768 * 10 ** (-0.5 / 20)
+        self.assertLessEqual(np.abs(y).max(), ceiling * 1.006)
+        self.assertGreater(gr[n // 2], db_to_lg(5))                  # ~5.6 dB limited
+        self.assertAlmostEqual(peak_db(y[n + n // 2:]) - peak_db(x[n + n // 2:]), 24, delta=0.3)
+
     def test_attack_and_release_times(self):
         """Step from -40 to -6 dBFS and back: the reduction rises ~63 % within
         about the attack time and falls ~63 % within about the release time."""

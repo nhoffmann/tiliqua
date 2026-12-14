@@ -259,6 +259,7 @@ pub enum CcTarget {
     MixBass,
     MixBassFollow,
     MixSaturate,
+    MixPush,
 }
 
 /// Performance octave (key range split): MIDI octave reserved for FX keys.
@@ -501,6 +502,10 @@ pub struct MixOpts {
     /// soft clip
     #[option(0)]
     pub saturate: IntOption<PercentParams>,
+    /// gain into the output limiter (on top of OUT level): the limiter holds
+    /// the ceiling, so more push = denser, not louder peaks
+    #[option(0)]
+    pub push: IntOption<MakeupParams>,
 }
 
 #[derive(OptionPage, Clone)]
@@ -624,6 +629,7 @@ impl Opts {
             CcTarget::MixBass => &self.mix.bass,
             CcTarget::MixBassFollow => &self.mix.bass_follow,
             CcTarget::MixSaturate => &self.mix.saturate,
+            CcTarget::MixPush => &self.mix.push,
         })
     }
 }

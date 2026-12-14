@@ -30,7 +30,7 @@ use crate::options::{
 };
 
 pub const FORMAT: u8 = 1;
-/// Max record size (header + entries). Today's 49 sound options need ~300 B.
+/// Max record size (header + entries). Today's 54 sound options need ~330 B.
 pub const BLOB_MAX: usize = 768;
 const ENTRY_MAX: usize = 16;
 
@@ -70,7 +70,7 @@ macro_rules! sound_layout {
                                   noise, source]);
         $m!(vocoder: VocoderOpts [level, attack, release, shift, rotate, freeze, freeze_bands,
                                   mute_bands]);
-        $m!(mix: MixOpts [dry, vocoder]);
+        $m!(mix: MixOpts [dry, vocoder, bass, bass_follow, saturate]);
         $m!(delay: DelayOpts [time, feedback, level, freeze, in1, cv_min, cv_max, ratio]);
     };
 }

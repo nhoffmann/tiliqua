@@ -256,6 +256,9 @@ pub enum CcTarget {
     DelayTime,
     DelayFeedback,
     DelayLevel,
+    MixBass,
+    MixBassFollow,
+    MixSaturate,
 }
 
 /// Performance octave (key range split): MIDI octave reserved for FX keys.
@@ -292,6 +295,7 @@ impl FxOctave {
 int_params!(ScrollParams<u8>      { step: 1, min: 0, max: 125 });
 int_params!(PercentParams<u16>    { step: 5, min: 0, max: 100, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "%" } });
 int_params!(Percent200Params<u16> { step: 5, min: 0, max: 200, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "%" } });
+int_params!(Percent400Params<u16> { step: 5, min: 0, max: 400, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "%" } });
 int_params!(UnitParams<u16>       { step: 1024, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
 button_params!(OneShotButtonParams { mode: ButtonMode::OneShot });
 
@@ -485,6 +489,18 @@ pub struct MixOpts {
     pub dry: IntOption<Percent200Params>,
     #[option(100)]
     pub vocoder: IntOption<Percent200Params>,
+    /// bass channel (body.py): carrier below ~150 Hz added after the delay;
+    /// 100 % = the low-passed carrier at its own level, 0 = off
+    #[option(0)]
+    pub bass: IntOption<Percent400Params>,
+    /// how much the voice envelope shapes the bass: 100 % only while the
+    /// voice sounds, 0 whenever a key is held
+    #[option(100)]
+    pub bass_follow: IntOption<PercentParams>,
+    /// output saturation before the limiter: 0 clean, 100 % = +24 dB into a
+    /// soft clip
+    #[option(0)]
+    pub saturate: IntOption<PercentParams>,
 }
 
 #[derive(OptionPage, Clone)]
@@ -605,6 +621,9 @@ impl Opts {
             CcTarget::DelayTime => &self.delay.time,
             CcTarget::DelayFeedback => &self.delay.feedback,
             CcTarget::DelayLevel => &self.delay.level,
+            CcTarget::MixBass => &self.mix.bass,
+            CcTarget::MixBassFollow => &self.mix.bass_follow,
+            CcTarget::MixSaturate => &self.mix.saturate,
         })
     }
 }

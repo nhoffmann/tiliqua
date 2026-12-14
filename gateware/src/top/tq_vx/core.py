@@ -4,7 +4,8 @@ TQ-VX audio core (phase 4, step 1): the phase 2 blocks as one chain.
 
     in0 (mic) -> gate -> compressor -> drive -> vocoder (voice; out0 = vocoder + dry mix)
     carrier (internal, or in2 with car_src) -> vocoder (carrier)
-        -> delay -> limiter (makeup = master level) -> out3
+        -> delay -> body (bass channel + saturation, ``body.py``)
+        -> limiter (makeup = master level) -> out3
 
     out0 = carrier, out1 = vocal envelope CV (0 .. 5 V), out2 = gate CV (5 V
     while the gate is open).
@@ -32,6 +33,7 @@ from tiliqua import midi
 from tiliqua.midi.types import Status
 from tiliqua.dsp import ASQ
 
+from top.tq_vx.body import Body
 from top.tq_vx.carrier import N_VOICES, Carrier
 from top.tq_vx.delay import DigitalDelay
 from top.tq_vx.drive import Drive
@@ -63,7 +65,7 @@ class VxCore(wiring.Component):
     param: In(stream.Signature(ParamWrite))
     bus: Out(wishbone.Signature(addr_width=22, data_width=32, granularity=8, features={"bte", "cti"}))
 
-    TAPS = ("gate", "comp", "drive", "voc", "dly", "gr0", "gr1")
+    TAPS = ("gate", "comp", "drive", "voc", "dly", "body", "gr0", "gr1")
 
     def __init__(self, overrides=None, debug_taps=None):
         """``overrides``: {param name: initial value} instead of the block
@@ -79,6 +81,7 @@ class VxCore(wiring.Component):
         self.carrier = Carrier()
         self.vocoder = Vocoder()
         self.delay = DigitalDelay(max_delay=DELAY_LEN, base=DELAY_BASE)
+        self.body = Body()
         self.car_src = Signal(init=0, name="car_src")             # 0 internal carrier, 1 in2
         self.midi = VxMidi()
         self.dtime = DelayTimeCtl()                                # in1 -> delay time
@@ -108,13 +111,14 @@ class VxCore(wiring.Component):
         block("voc", self.vocoder)
         block("dly", self.delay)
         block("dtime", self.dtime)
+        block("body", self.body)
         block("lim", self.dyn, [f"{k}_1" for k in DYN_PARAMS], {f"{k}_1": k for k in DYN_PARAMS})
         assert len(t) <= 256
         return t
 
     def elaborate(self, platform):
         m = Module()
-        for name in ("midi", "dtime", "gate", "dyn", "drive", "carrier", "vocoder", "delay"):
+        for name in ("midi", "dtime", "gate", "dyn", "drive", "carrier", "vocoder", "delay", "body"):
             m.submodules[name] = getattr(self, name)
 
         # parameter registers
@@ -156,7 +160,7 @@ class VxCore(wiring.Component):
         wiring.connect(m, self.delay.bus, wiring.flipped(self.bus))
 
         g, dyn, d, car, v = self.gate, self.dyn, self.drive, self.carrier, self.vocoder
-        dl = self.delay
+        dl, bd = self.delay, self.body
 
         # input frame: forks to the gate (in0) and the carrier tick; in2 kept
         # for the external carrier
@@ -172,6 +176,10 @@ class VxCore(wiring.Component):
             m.d.sync += in2.eq(self.i.payload[2].as_value().as_signed())
         wiring.connect(m, g.o, dyn.i_0)
         wiring.connect(m, dyn.o_0, d.i)
+        # compressed voice, held for the body's envelope (bass channel)
+        voice_s = Signal(signed(16))
+        with m.If(dyn.o_0.valid & dyn.o_0.ready):
+            m.d.sync += voice_s.eq(dyn.o_0.payload.as_value().as_signed())
 
         # drive output + carrier join into the vocoder; the carrier sample is
         # held for out0
@@ -190,17 +198,25 @@ class VxCore(wiring.Component):
 
         # the vocoder's out0 is already the dry + vocoder mix (voc_dry_level)
         wiring.connect(m, v.o, dl.i)
+        # body: delay output + held carrier / voice -> bass channel + saturation
+        m.d.comb += [
+            bd.i.valid.eq(dl.o.valid),
+            dl.o.ready.eq(bd.i.ready),
+            bd.i.payload[0].eq(dl.o.payload[0]),
+            bd.i.payload[1].as_value().eq(carrier_s),
+            bd.i.payload[2].as_value().eq(voice_s),
+        ]
         # the limiter's (slewed) makeup is the master level
         m.d.comb += [
-            dyn.i_1.valid.eq(dl.o.valid),
-            dl.o.ready.eq(dyn.i_1.ready),
-            dyn.i_1.payload.eq(dl.o.payload[0]),
+            dyn.i_1.valid.eq(bd.o.valid),
+            bd.o.ready.eq(dyn.i_1.ready),
+            dyn.i_1.payload.eq(bd.o.payload[0]),
         ]
 
         # debug taps
         taps = {}
         for name, strm, lane in (("gate", g.o, None), ("comp", dyn.o_0, None), ("drive", d.o, None),
-                                 ("voc", v.o, 0), ("dly", dl.o, 0)):
+                                 ("voc", v.o, 0), ("dly", dl.o, 0), ("body", bd.o, 0)):
             if name in self.debug_taps:
                 r = Signal(signed(16), name=f"tap_{name}")
                 val = strm.payload.as_value() if lane is None else strm.payload[lane].as_value()
@@ -247,7 +263,7 @@ class ChainModel:
     ``car_src`` = 1 (carrier from in2)."""
 
     def __init__(self, params=None):
-        from top.tq_vx import delay, drive, dynamics, gate, vocoder
+        from top.tq_vx import body, delay, drive, dynamics, gate, vocoder
         self.p = dict(params or {})
         assert self.p.get("car_src", 0) == 1, "ChainModel needs the external carrier (car_src = 1)"
 
@@ -261,14 +277,17 @@ class ChainModel:
         self.voc = vocoder.VocoderModel()
         self.voc.p.update(sub("voc"))
         self.dly = delay.DelayModel(DELAY_LEN, **sub("dly"))
+        self.body = body.BodyModel(**sub("body"))
         self.lim = dynamics.DynamicsModel(dynamics.LIMIT_DEFAULTS, **sub("lim"))
 
     def step(self, frame):
         x, in2 = int(frame[0]), int(frame[2])
         y, _, _ = self.gate.step(x)
         y, _ = self.comp.step(y)
+        voice, carrier = y, in2         # held in the core when the stage hands them on
         y = self.drive.step(y)
         y, _, _ = self.voc.step(y, in2)
         y, _ = self.dly.step(y)
+        y, _, _ = self.body.step(y, carrier, voice)
         y, _ = self.lim.step(y)
         return y, in2

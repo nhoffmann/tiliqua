@@ -128,7 +128,7 @@ fn record_covers_every_sound_option() {
     want.sort();
     got.sort();
     assert_eq!(got, want, "sound_layout! must list every option of the sound pages");
-    assert_eq!(got.len(), 51);
+    assert_eq!(got.len(), 54);
     // largest possible record (every value at its widest) still well inside BLOB_MAX
     assert!(record(&o).len() < BLOB_MAX / 2, "record {} B", record(&o).len());
 }
@@ -339,6 +339,10 @@ fn factory_f1_is_a_plain_vocoder_without_delay() {
     assert_eq!(o.delay.level.value, 0);
     assert_eq!(o.mix.dry.value, 0);
     assert_eq!(o.drive.gain.value, 0);
+    // fuller (user, 2026-12-14): bass channel following the voice, light saturation, no dry
+    assert_eq!(o.mix.bass.value, 50);
+    assert_eq!(o.mix.bass_follow.value, 100);
+    assert_eq!(o.mix.saturate.value, 10);
 }
 
 #[test]

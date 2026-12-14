@@ -184,6 +184,13 @@ impl ParamWriter {
         // Mix: dry voice into the vocoder output (Q14)
         let v = o.mix.dry.value;
         self.put(vx, P_VOC_DRY_LEVEL, v as i32, || pct(v, 16384).min(65535));
+        // Mix: bass channel and output saturation (body.py, Q15)
+        let v = o.mix.bass.value;
+        self.put(vx, P_BODY_LEVEL, v as i32, || pct(v, 32768).min((1 << 17) - 1));
+        let v = o.mix.bass_follow.value;
+        self.put(vx, P_BODY_FOLLOW, v as i32, || pct(v, 32768));
+        let v = o.mix.saturate.value;
+        self.put(vx, P_BODY_DRIVE, v as i32, || pct(v, 32768));
 
         // Delay
         let e = &o.delay;

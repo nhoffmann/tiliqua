@@ -39,7 +39,8 @@ class TableTests(unittest.TestCase):
         self.assertLessEqual(len(t), 256)
         self.assertTrue(all(len(p) <= 24 for _, p in t))
         for must in ("gate_threshold", "comp_makeup", "voc_shift", "dly_feedback", "lim_threshold",
-                     "voc_dry_level", "lim_makeup", "car_src"):
+                     "voc_dry_level", "lim_makeup", "car_src", "body_level", "body_follow",
+                     "body_drive"):
             self.assertIn(must, names)
 
 
@@ -48,7 +49,8 @@ class ChainTests(unittest.TestCase):
 
     def test_chain_matches_model(self):
         """Whole chain, driven hard (drive x16 fold, heavy compression, band
-        shift, hot mix into the limiter); delay transparent."""
+        shift, bass channel half following the voice, saturation, hot mix into
+        the limiter); delay transparent."""
         n = 12000
         frames = np.zeros((n, 4), dtype=np.int64)
         frames[:, 0] = voice_like(n)
@@ -56,7 +58,8 @@ class ChainTests(unittest.TestCase):
         params = dict(car_src=1, dly_level=0,
                       gate_threshold=300, comp_slope=230, comp_makeup=400,
                       drive_mode=2, drive_drive=16 << 8, voc_shift=2,
-                      voc_dry_level=10000, voc_level=40000, lim_makeup=-80)
+                      voc_dry_level=10000, voc_level=40000, lim_makeup=-80,
+                      body_level=1 << 15, body_follow=1 << 14, body_drive=1 << 13)
         y, rec = block_render.render("top.tq_vx.core:VxCore", frames.astype(np.int16),
                                      kwargs=dict(overrides=params), tail=2)
         self.assertGreaterEqual(len(rec), n)

@@ -239,8 +239,11 @@ class DynamicsBank(wiring.Component):
         m.d.comb += mk_n.eq(mk + Mux(mk_diff > 0, (mk_diff + ((1 << MK_SHIFT) - 1)) >> MK_SHIFT,
                                      mk_diff >> MK_SHIFT))
         # makeup in the detection (``pre`` channels): the makeup slewed this
-        # sample (mk_n; mk itself updates in GAIN)
-        m.d.comb += over.eq(lg - sel("threshold") + Mux(pre, mk_n >> MK_FRAC, 0))
+        # sample (mk_n; mk itself updates in GAIN). ``thr_r`` = threshold minus
+        # that makeup, registered in LOGRD (timing: channel select -> makeup
+        # slew -> sum was a critical path)
+        thr_r = Signal(signed(15))
+        m.d.comb += over.eq(lg - thr_r)
         m.d.comb += erd.addr.eq(g[:8])
         oct_i = Signal(signed(8))
         m.d.comb += oct_i.eq(g >> 8)
@@ -261,7 +264,8 @@ class DynamicsBank(wiring.Component):
                         m.d.sync += x.eq(self.port("i", c).payload.as_value())
                 m.next = "LOGRD"
             with m.State("LOGRD"):              # table read (sync port)
-                m.d.sync += [zero.eq(ax == 0), p_r.eq(p)]
+                m.d.sync += [zero.eq(ax == 0), p_r.eq(p),
+                             thr_r.eq(sel("threshold") - Mux(pre, mk_n >> MK_FRAC, 0))]
                 m.next = "LOG"
             with m.State("LOG"):
                 m.d.sync += lg.eq(Mux(zero, LG_MIN, (p_r - 15) * OCT + lrd.data))

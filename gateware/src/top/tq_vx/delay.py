@@ -11,7 +11,8 @@ Per sample ``x`` (raw signed 16-bit), in this order:
 
 1. Parameter slew (one-pole, ``2**SLEW_SHIFT`` = 64 samples, steps rounded away
    from zero, as in ``drive.py``): ``fb`` toward ``feedback`` (or 1.0 while
-   ``freeze``), ``feed`` toward 1.0 (or 0 while ``freeze``), ``lvl`` toward
+   ``freeze``), ``feed`` toward 1.0 (or 0 while ``freeze`` or with ``send`` = 0:
+   delay switched off, the echoes in the loop ring out), ``lvl`` toward
    ``level``.
 2. Read tap A at delay ``da`` (and tap B at ``db`` while crossfading); the
    delay counts samples back from the one being written now (1 = previous).
@@ -57,7 +58,7 @@ XF = 1 << XF_BITS             # crossfade 1024 samples (21 ms)
 SLEW_SHIFT = 6
 SLEW_FRAC = 6
 
-DEFAULTS = dict(time=24000, feedback=13107, level=16384, freeze=0)   # 500 ms, 0.4, 0.5
+DEFAULTS = dict(time=24000, feedback=13107, level=16384, freeze=0, send=1)   # 500 ms, 0.4, 0.5
 
 
 def _clamp(v):
@@ -96,7 +97,7 @@ class DelayModel:
         p.update(params)
         frz = bool(p["freeze"])
         self.fb = _slew(self.fb, ONE if frz else p["feedback"])
-        self.feed = _slew(self.feed, 0 if frz else ONE)
+        self.feed = _slew(self.feed, 0 if frz or not p["send"] else ONE)
         self.lvl = _slew(self.lvl, min(p["level"], ONE))
         fb, feed, lvl = self.fb >> SLEW_FRAC, self.feed >> SLEW_FRAC, self.lvl >> SLEW_FRAC
         a = self.buf[(self.wr - self.da) % self.max_delay]
@@ -143,6 +144,7 @@ class DigitalDelay(wiring.Component):
     feedback: In(unsigned(16), init=DEFAULTS["feedback"])
     level: In(unsigned(16), init=DEFAULTS["level"])
     freeze: In(1, init=DEFAULTS["freeze"])
+    send: In(1, init=DEFAULTS["send"])          # 0: no new input into the loop
 
     def __init__(self, max_delay=MAX_DELAY, base=0x000000):
         """``base``: PSRAM byte offset of the buffer (``max_delay`` * 2 bytes);
@@ -165,7 +167,7 @@ class DigitalDelay(wiring.Component):
         m.d.comb += lvl_t.eq(Mux(self.level > ONE, ONE, self.level))
         slew = SharedSlew(m, SLEW_FRAC, SLEW_SHIFT)
         fb_acc = slew.add("fb", fb_t, DEFAULTS["feedback"], unsigned(17 + SLEW_FRAC))
-        feed_acc = slew.add("feed", Mux(self.freeze, 0, ONE), ONE, unsigned(17 + SLEW_FRAC))
+        feed_acc = slew.add("feed", Mux(self.freeze | ~self.send, 0, ONE), ONE, unsigned(17 + SLEW_FRAC))
         lvl_acc = slew.add("lvl", lvl_t, DEFAULTS["level"], unsigned(17 + SLEW_FRAC))
 
         aw = exact = self.delayln.address_width

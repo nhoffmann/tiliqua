@@ -16,7 +16,7 @@ from amaranth.sim import Simulator
 from amaranth_future import fixed
 
 from top.tq_vx import block_render
-from top.tq_vx.carrier import N_VOICES, RAMP_STEP, Carrier, CarrierModel, carrier_model
+from top.tq_vx.carrier import EVEN_LUT, N_VOICES, RAMP_STEP, Carrier, CarrierModel, carrier_model
 from top.tq_vx.osc import PitchToInc
 
 FS = 48000
@@ -120,11 +120,24 @@ class CarrierModelTests(unittest.TestCase):
         self.assertEqual(amps[300 + 127], 0)
 
     def test_transpose_and_level(self):
-        a = carrier_model(400, [57, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0], transpose=12)
+        a = carrier_model(400, [57, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0], transpose=12)  # level by sounding note
         b = carrier_model(400, [69, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0])
         self.assertTrue(np.array_equal(a, b))
         c = carrier_model(400, [69, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0], level=1 << 15)
         self.assertGreater(np.abs(c).max(), 1.9 * np.abs(b).max())
+
+
+    def test_even_level(self):
+        """The table only cuts, leaves C2 and below alone, and scales the voice."""
+        self.assertLessEqual(max(EVEN_LUT), 1 << 15)
+        self.assertTrue(all(g == 1 << 15 for g in EVEN_LUT[:37]))
+        self.assertLess(max(abs(np.diff(20 * np.log10(EVEN_LUT)))), 0.7)     # dB per semitone
+        one = [1, 0, 0, 0, 0, 0]
+        on = carrier_model(3000, [60] + [0] * 5, one).astype(float)
+        off = carrier_model(3000, [60] + [0] * 5, one, even=0).astype(float)
+        self.assertAlmostEqual(np.std(on[500:]) / np.std(off[500:]), EVEN_LUT[60] / 32768, delta=0.002)
+        low = [36] + [0] * 5
+        self.assertTrue(np.array_equal(carrier_model(500, low, one), carrier_model(500, low, one, even=0)))
 
 
 class CarrierDrasticTests(unittest.TestCase):
@@ -161,9 +174,10 @@ class CarrierBlockTests(unittest.TestCase):
         params = dict(transpose=-3, fine=-300, spread=700, level=20000, pulse_en=1, pw_point=20000,
                       sub_gain=30000, noise_gain=8000)
         n = 400
-        got = run_block(n, NOTES, gate_schedule, **params)
-        exp = carrier_model(n, NOTES, gate_schedule, **params)
-        self.assertTrue(np.array_equal(got, exp))
+        for even, notes in ((1, NOTES), (0, NOTES), (1, [0, 2, 72, 90, 120, 127])):
+            got = run_block(n, notes, gate_schedule, even=even, **params)
+            exp = carrier_model(n, notes, gate_schedule, even=even, **params)
+            self.assertTrue(np.array_equal(got, exp), (even, notes))
         self.assertGreater(np.std(exp[100:]), 500)
 
 

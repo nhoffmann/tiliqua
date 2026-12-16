@@ -85,6 +85,9 @@ class VxCore(wiring.Component):
         self.car_src = Signal(init=0, name="car_src")             # 0 internal carrier, 1 in2
         self.midi = VxMidi()
         self.dtime = DelayTimeCtl()                                # in1 -> delay time
+        # performance keys allowed to act (bit = note % 12): the firmware masks
+        # the keys of effects that are switched off (PERFORM page)
+        self.perf_mask = Signal(12, init=0xFFF, name="perf_mask")
         # held performance-octave keys (bit = note % 12), for the momentary actions
         self.fx_keys = self.midi.fx_keys
         super().__init__()
@@ -113,6 +116,7 @@ class VxCore(wiring.Component):
         block("dtime", self.dtime)
         block("body", self.body)
         block("lim", self.dyn, [f"{k}_1" for k in DYN_PARAMS], {f"{k}_1": k for k in DYN_PARAMS})
+        t.append(("perf_mask", self.perf_mask))
         assert len(t) <= 256
         return t
 
@@ -139,7 +143,8 @@ class VxCore(wiring.Component):
         wiring.connect(m, wiring.flipped(self.i_rt), pclk.rt)
         m.d.comb += pclk.tick.eq(self.i.valid & self.i.ready)
         lengths = sync_lengths(m, pclk.period, pclk.valid, regs["gate_chop_period"])
-        eff = apply_overrides(m, self.fx_keys, {p: regs[p] for p in overridden_params()}, lengths)
+        eff = apply_overrides(m, self.fx_keys & self.perf_mask,
+                              {p: regs[p] for p in overridden_params()}, lengths)
 
         # delay time from in1 (CV / gate clock / MIDI clock), else the menu time
         dt = self.dtime

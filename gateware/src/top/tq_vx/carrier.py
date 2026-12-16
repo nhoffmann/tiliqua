@@ -24,7 +24,13 @@ Per audio frame (one ``tick``), for each voice ``v`` in order:
 4. Voice sample ``s = sat18(saw / 2 [saw_en] + pulse / 2 [pulse_en]
    + (slp * (sub_gain >> 1)) >> 15 + (nlp * (noise_gain >> 1)) >> 15)``.
 5. Gate fade: ``amp`` moves ``RAMP_STEP`` per frame toward 1.0 (gate on) or
-   0 (gate off): 128 frames = 2.7 ms, no clicks. ``acc += (s * amp) >> 15``.
+   0 (gate off): 128 frames = 2.7 ms, no clicks. ``s = (s * amp) >> 15``.
+6. Even level: ``acc += (s * g) >> 15``, ``g = EVEN_LUT[note + transpose]``
+   (clamped to 0 .. 127; without fine / spread / bend, so they never step it)
+   with ``even``, else 1.0 (exact). A saw of constant amplitude is ~6 dB
+   louder through the vocoder at C4 .. C5 than at C2 (measured,
+   ``explore_level.py``); the table only cuts, so low chords keep their
+   headroom, and the firmware makes up the level in the vocoder.
 
 Output ``y = clamp((acc * level) >> 15)``; ``level`` Q15 (default 0.25: a
 four-voice saw chord peaks around -6 dBFS, six voices about 3 dB hotter).
@@ -33,7 +39,7 @@ Voice allocation from MIDI (note / gate per voice) is not part of this block
 (``midi_in.py`` / ``tracker.py`` feed ``notes`` / ``gates`` / ``bend``).
 
 ``CarrierModel`` is the bit-exact Python reference, ``Carrier`` the block (one
-shared multiplier, ~60 clocks per frame), ``Carrier4`` the 4-lane render
+shared multiplier), ``Carrier4`` the 4-lane render
 wrapper (out0 = carrier, one sample per input frame; parameters ``notes[v]`` /
 ``gates[v]`` via ``block_render --param``).
 """
@@ -42,6 +48,7 @@ import numpy as np
 
 from amaranth import *
 from amaranth.lib import data, stream, wiring
+from amaranth.lib.memory import Memory
 from amaranth.lib.wiring import In, Out
 
 from tiliqua.dsp import ASQ
@@ -57,7 +64,13 @@ LFSR_TAPS = 0x80200003   # 32-bit maximal-length Galois LFSR
 LFSR_SEED = 0xACE1ACE1
 
 DEFAULTS = dict(transpose=0, fine=0, spread=0, level=1 << 13, saw_en=1, pulse_en=0, pw_point=1 << 15,
-                sub_gain=0, noise_gain=0)
+                sub_gain=0, noise_gain=0, even=1)
+# Even level (dB at every 6th note from C1): smoothed measurement of
+# explore_level.py over the spoken corpus, relative to C2
+EVEN_DB = {24: 0.0, 30: 0.0, 36: 0.0, 42: -1.5, 48: -3.0, 54: -4.5, 60: -5.9, 66: -7.4,
+           72: -8.1, 78: -6.8, 84: -4.6, 90: -1.3, 96: 0.0}
+EVEN_LUT = [round(ONE * 10 ** (np.interp(n, list(EVEN_DB), list(EVEN_DB.values())) / 20))
+            for n in range(128)]
 OSC_CFG = ("saw_en", "pulse_en", "pw_point", "sub_gain", "noise_gain")
 
 
@@ -119,7 +132,8 @@ class CarrierModel:
                 self.amp[v] = min(self.amp[v] + RAMP_STEP, ONE)
             else:
                 self.amp[v] = max(self.amp[v] - RAMP_STEP, 0)
-            acc += (s * self.amp[v]) >> 15
+            g = EVEN_LUT[min(max(notes[v] + p["transpose"], 0), 127)] if p["even"] else ONE
+            acc += (((s * self.amp[v]) >> 15) * g) >> 15
         return min(max((acc * p["level"]) >> 15, LO), HI)
 
 
@@ -150,6 +164,7 @@ class Carrier(wiring.Component):
     pw_point: In(unsigned(16), init=DEFAULTS["pw_point"])
     sub_gain: In(unsigned(16), init=DEFAULTS["sub_gain"])
     noise_gain: In(unsigned(16), init=DEFAULTS["noise_gain"])
+    even: In(1, init=DEFAULTS["even"])                   # per-note level correction
 
     def __init__(self, n=N_VOICES):
         self.n = n
@@ -202,6 +217,15 @@ class Carrier(wiring.Component):
         lfsr = Signal(32, init=LFSR_SEED)
         nlp = Signal(signed(18))
         m.d.comb += p2i.pitch.as_value().eq(Array(pitches)[idx])
+
+        # even level: gain of the current voice's note (settled long before EVN)
+        m.submodules.even_rom = even_rom = Memory(shape=unsigned(16), depth=128, init=EVEN_LUT)
+        erd = even_rom.read_port()
+        semi = Signal(signed(10))
+        semi_c = Signal(unsigned(7))
+        m.d.comb += semi.eq(Array(self.notes)[idx] + self.transpose)
+        m.d.sync += semi_c.eq(Mux(semi < 0, 0, Mux(semi > 127, 127, semi)))
+        m.d.comb += [erd.addr.eq(semi_c), erd.en.eq(1)]
 
         # step 3 (comb on the increment, consumed in ADV)
         t_full = Signal(33)
@@ -282,7 +306,9 @@ class Carrier(wiring.Component):
                 with m.Else():
                     m.d.sync += idx.eq(idx + 1)
                     m.next = "W0"
-            mul("AMP", vsat, amps[idx], lambda: m.d.sync.__iadd__(acc.eq(acc + ps)), next_voice)
+            mul("AMP", vsat, amps[idx], lambda: None, "EVN_L")
+            mul("EVN", ps, Mux(self.even, erd.data, ONE),
+                lambda: m.d.sync.__iadd__(acc.eq(acc + ps)), next_voice)
             out = Signal(signed(27))
             mul("LVL", acc, self.level, lambda: m.d.sync.__iadd__(out.eq(ps)), "OUT")
             with m.State("OUT"):
@@ -309,6 +335,7 @@ class Carrier4(wiring.Component):
     pw_point: In(unsigned(16), init=DEFAULTS["pw_point"])
     sub_gain: In(unsigned(16), init=DEFAULTS["sub_gain"])
     noise_gain: In(unsigned(16), init=DEFAULTS["noise_gain"])
+    even: In(1, init=DEFAULTS["even"])                   # per-note level correction
 
     def __init__(self):
         super().__init__()

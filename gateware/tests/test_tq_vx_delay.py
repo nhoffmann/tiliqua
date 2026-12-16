@@ -42,6 +42,7 @@ def schedule(n):
     s[900] = dict(freeze=1)
     s[1250] = dict(freeze=0, feedback=5000, level=12000)
     s[1400] = dict(time=1)
+    s[1480] = dict(send=0)
     return s
 
 
@@ -118,6 +119,19 @@ class ModelTests(unittest.TestCase):
         # after the slews settle the wet signal repeats with the delay period
         self.assertTrue(np.array_equal(y[3000:3600, 1], y[3600:4200, 1]))
         self.assertGreater(np.abs(y[3000:3600, 1]).max(), 1000)
+
+    def test_send_off_rings_out(self):
+        """Delay switched off (send 0): dry exact, nothing new in the loop, the
+        echoes already in it decay to silence."""
+        n = 12000
+        x = burst_signal(n)
+        sched = [dict() for _ in range(n)]
+        sched[0] = dict(time=600, feedback=16384, level=1 << 15)
+        sched[1500] = dict(send=0)
+        y = run_model(x, sched, 2048)
+        self.assertGreater(np.abs(y[1500:2200, 1]).max(), 1000)      # still ringing
+        self.assertLessEqual(np.abs(y[11000:, 1]).max(), 2)          # gone, input goes on
+        self.assertLessEqual(np.abs(y[11000:, 0] - x[11000:]).max(), 2)
 
     def test_time_change_crossfades(self):
         """Steady tone; changing the time crossfades over XF samples: no jump

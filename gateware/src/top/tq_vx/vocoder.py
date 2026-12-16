@@ -269,7 +269,7 @@ class Vocoder(wiring.Component):
     i: In(stream.Signature(data.ArrayLayout(ASQ, 4)))
     o: Out(stream.Signature(data.ArrayLayout(ASQ, 4)))
 
-    level: In(unsigned(16), init=DEFAULTS["level"])
+    level: In(unsigned(17), init=DEFAULTS["level"])      # Q14, up to ~8.0
     env_atk: In(unsigned(16), init=DEFAULTS["env_atk"])
     env_rel: In(unsigned(16), init=DEFAULTS["env_rel"])
     shift: In(signed(5), init=DEFAULTS["shift"])
@@ -331,7 +331,7 @@ class Vocoder(wiring.Component):
         wr = rf.write_port()
 
         slew = SharedSlew(m, SLEW_FRAC, SLEW_SHIFT)
-        lv = {k: slew.add(k, getattr(self, k), DEFAULTS[k], unsigned(16 + SLEW_FRAC)) for k in LEVELS}
+        lv = {k: slew.add(k, getattr(self, k), DEFAULTS[k], unsigned(17 + SLEW_FRAC)) for k in LEVELS}
 
         x_dry = Signal(signed(16))
         x_car = Signal(signed(16))

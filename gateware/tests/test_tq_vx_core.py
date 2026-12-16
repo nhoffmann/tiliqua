@@ -6,6 +6,8 @@ import shutil
 import unittest
 
 import numpy as np
+from amaranth import Signal
+from amaranth.sim import Simulator
 
 from top.tq_vx import block_render
 from top.tq_vx.core import ChainModel, VxCore
@@ -40,7 +42,7 @@ class TableTests(unittest.TestCase):
         self.assertTrue(all(len(p) <= 24 for _, p in t))
         for must in ("gate_threshold", "comp_makeup", "voc_shift", "dly_feedback", "lim_threshold",
                      "voc_dry_level", "lim_makeup", "car_src", "body_level", "body_follow",
-                     "body_drive"):
+                     "body_drive", "dly_send", "car_even", "perf_mask"):
             self.assertIn(must, names)
 
 
@@ -58,7 +60,7 @@ class ChainTests(unittest.TestCase):
         params = dict(car_src=1, dly_level=0,
                       gate_threshold=300, comp_slope=230, comp_makeup=400,
                       drive_mode=2, drive_drive=16 << 8, voc_shift=2,
-                      voc_dry_level=10000, voc_level=40000, lim_makeup=-80,
+                      voc_dry_level=10000, voc_level=70000, lim_makeup=-80,
                       body_level=1 << 15, body_follow=1 << 14, body_drive=1 << 13)
         y, rec = block_render.render("top.tq_vx.core:VxCore", frames.astype(np.int16),
                                      kwargs=dict(overrides=params), tail=2)
@@ -74,6 +76,40 @@ class ChainTests(unittest.TestCase):
         bad = np.flatnonzero(out[:, 3] != exp[:, 0])
         self.assertEqual(len(bad), 0, f"first mismatch at {bad[:5]}")
         self.assertGreater(np.abs(out[:, 3]).max(), 10000)            # something actually came out
+
+
+class KeyMaskTests(unittest.TestCase):
+
+    def test_masked_keys_do_not_act(self):
+        """Key G (vocoder full wet: dry level 0) works, unless perf_mask blocks it."""
+        dut = VxCore()
+        dut.midi.fx_keys = dut.fx_keys = keys = Signal(12)
+        got = {}
+
+        async def tb(ctx):
+            async def param(name, value):
+                ctx.set(dut.param.payload.index, [n for n, _ in dut.param_table()].index(name))
+                ctx.set(dut.param.payload.value, value)
+                ctx.set(dut.param.valid, 1)
+                await ctx.tick()
+                ctx.set(dut.param.valid, 0)
+                await ctx.tick()
+            await param("voc_dry_level", 16384)
+            for name, k, mask in (("free", 0, 0xFFF), ("held", 1 << 7, 0xFFF),
+                                  ("masked", 1 << 7, 0xFFF & ~(1 << 7)), ("other", 1 << 4, 0xF7F)):
+                await param("perf_mask", mask)
+                ctx.set(keys, k)
+                await ctx.tick().repeat(3)
+                got[name] = (ctx.get(dut.vocoder.dry_level), ctx.get(dut.drive.drive))
+
+        sim = Simulator(dut)
+        sim.add_clock(1 / 60e6)
+        sim.add_testbench(tb)
+        sim.run()
+        self.assertEqual(got["held"][0], 0)
+        self.assertEqual(got["masked"], got["free"])
+        self.assertEqual(got["free"][0], 16384)
+        self.assertEqual(got["other"], (16384, 65535))
 
 
 if __name__ == "__main__":

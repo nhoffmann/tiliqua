@@ -16,7 +16,7 @@ use strum::IntoEnumIterator;
 use tiliqua_hal::embedded_graphics::{
     mono_font::{ascii::FONT_10X20, MonoTextStyle},
     prelude::*,
-    primitives::{Line, PrimitiveStyle, Rectangle},
+    primitives::{Line, PrimitiveStyle},
     text::{Alignment, Text},
 };
 use tiliqua_lib::color::HI8;
@@ -51,31 +51,45 @@ pub fn stays(page: Page) -> bool {
     matches!(page, Page::Help | Page::Perform | Page::Gate)
 }
 
+/// Draws relative to the screen centre (`c`), straight on the display: glyphs
+/// and 1 px lines are hardware accelerated there, but not through
+/// `DrawTarget::translated` (3x slower, visible flicker). Frames and fills are
+/// made of lines for the same reason.
 struct Pen<'a, D> {
     d: &'a mut D,
+    c: Point,
     hue: u8,
 }
 
 impl<D: DrawTarget<Color = HI8>> Pen<'_, D> {
     fn text(&mut self, s: &str, x: i32, mid: i32, i: u8, align: Alignment) -> Result<(), D::Error> {
-        Text::with_alignment(s, Point::new(x, mid + 6),
+        Text::with_alignment(s, self.c + Point::new(x, mid + 6),
                              MonoTextStyle::new(&FONT_10X20, HI8::new(self.hue, i)), align)
             .draw(self.d)?;
         Ok(())
     }
 
     fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, i: u8) -> Result<(), D::Error> {
-        Rectangle::new(Point::new(x, y), Size::new(w.max(0) as u32, h.max(0) as u32))
-            .into_styled(PrimitiveStyle::with_fill(HI8::new(self.hue, i))).draw(self.d)
+        if w <= 0 || h <= 0 {
+            return Ok(());
+        }
+        if w >= h {
+            (y..y + h).try_for_each(|y| self.line(x, y, x + w - 1, y, i))
+        } else {
+            (x..x + w).try_for_each(|x| self.line(x, y, x, y + h - 1, i))
+        }
     }
 
     fn frame(&mut self, x: i32, y: i32, w: i32, h: i32, i: u8) -> Result<(), D::Error> {
-        Rectangle::new(Point::new(x, y), Size::new(w as u32, h as u32))
-            .into_styled(PrimitiveStyle::with_stroke(HI8::new(self.hue, i), 1)).draw(self.d)
+        let (x1, y1) = (x + w - 1, y + h - 1);
+        self.line(x, y, x1, y, i)?;
+        self.line(x, y1, x1, y1, i)?;
+        self.line(x, y, x, y1, i)?;
+        self.line(x1, y, x1, y1, i)
     }
 
     fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, i: u8) -> Result<(), D::Error> {
-        Line::new(Point::new(x0, y0), Point::new(x1, y1))
+        Line::new(self.c + Point::new(x0, y0), self.c + Point::new(x1, y1))
             .into_styled(PrimitiveStyle::with_stroke(HI8::new(self.hue, i), 1)).draw(self.d)
     }
 
@@ -134,8 +148,7 @@ fn fraction(opt: &dyn OptionTrait) -> f32 {
 pub fn draw_menu<D>(d: &mut D, opts: &Opts, meter: &Meter, cx: i32, cy: i32, hue: u8)
     -> Result<(), D::Error>
 where D: DrawTarget<Color = HI8> {
-    let mut centred = d.translated(Point::new(cx, cy));
-    let mut p = Pen { d: &mut centred, hue };
+    let mut p = Pen { d, c: Point::new(cx, cy), hue };
     let page = opts.tracker.page.value;
     header(&mut p, opts)?;
     match page {

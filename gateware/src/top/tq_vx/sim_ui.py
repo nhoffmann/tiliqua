@@ -158,6 +158,8 @@ def capture(binary, out, full=False, log=False):
                 os.remove(os.path.join(out, candidate))
                 candidate = None
             page = line.split()[-1]
+        elif "sim_pages:" in line:
+            print("sim_ui:", line)          # redraws while the page was shown
         elif "panic" in line.lower():
             print("sim_ui: firmware:", line)
 

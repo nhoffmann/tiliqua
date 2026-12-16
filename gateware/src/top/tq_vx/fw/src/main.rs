@@ -46,6 +46,9 @@ const MENU_SHOW_MS: u32 = 4000;
 /// SoC harness has no encoder, so step to the next menu page every
 /// `SIM_PAGE_TICKS` and log it, one screenshot per page. Returns true on a change.
 #[cfg(feature = "sim_pages")]
+static DRAWS: portable_atomic::AtomicU32 = portable_atomic::AtomicU32::new(0);
+
+#[cfg(feature = "sim_pages")]
 fn sim_step_pages(opts: &mut Opts) -> bool {
     use portable_atomic::{AtomicU32, Ordering};
     const SIM_PAGE_TICKS: u32 = 54; // 270 ms per page: all 14 within the harness's 5 s
@@ -60,6 +63,7 @@ fn sim_step_pages(opts: &mut Opts) -> bool {
     if after == before {
         return false;
     }
+    info!("sim_pages: {} drawn {}x", before.as_str(), DRAWS.swap(0, Ordering::Relaxed));
     info!("sim_pages: page {}", after.as_str());
     true
 }
@@ -583,6 +587,8 @@ fn main() -> ! {
             }
 
             let on_help_page = opts.tracker.page.value == Page::Help;
+            #[cfg(feature = "sim_pages")]
+            DRAWS.fetch_add(1, portable_atomic::Ordering::Relaxed);
 
             if theme != Some(opts.misc.theme.value) {
                 theme = Some(opts.misc.theme.value);

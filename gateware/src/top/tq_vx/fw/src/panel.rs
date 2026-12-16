@@ -10,6 +10,7 @@
 //!
 //! Intensities are mapped to colours by theme.rs (12..15 amber in `contrast`).
 //! Everything must stay inside the visible circle: `fw_test/test_panel.rs`.
+//! Nothing is inlined: one merged frame would cost ~0.5 KiB of the scarce stack.
 
 use core::fmt::Write as _;
 use strum::IntoEnumIterator;
@@ -62,6 +63,7 @@ struct Pen<'a, D> {
 }
 
 impl<D: DrawTarget<Color = HI8>> Pen<'_, D> {
+    #[inline(never)]
     fn text(&mut self, s: &str, x: i32, mid: i32, i: u8, align: Alignment) -> Result<(), D::Error> {
         Text::with_alignment(s, self.c + Point::new(x, mid + 6),
                              MonoTextStyle::new(&FONT_10X20, HI8::new(self.hue, i)), align)
@@ -69,6 +71,7 @@ impl<D: DrawTarget<Color = HI8>> Pen<'_, D> {
         Ok(())
     }
 
+    #[inline(never)]
     fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, i: u8) -> Result<(), D::Error> {
         if w <= 0 || h <= 0 {
             return Ok(());
@@ -80,6 +83,7 @@ impl<D: DrawTarget<Color = HI8>> Pen<'_, D> {
         }
     }
 
+    #[inline(never)]
     fn frame(&mut self, x: i32, y: i32, w: i32, h: i32, i: u8) -> Result<(), D::Error> {
         let (x1, y1) = (x + w - 1, y + h - 1);
         self.line(x, y, x1, y, i)?;
@@ -88,18 +92,21 @@ impl<D: DrawTarget<Color = HI8>> Pen<'_, D> {
         self.line(x1, y, x1, y1, i)
     }
 
+    #[inline(never)]
     fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, i: u8) -> Result<(), D::Error> {
         Line::new(self.c + Point::new(x0, y0), self.c + Point::new(x1, y1))
             .into_styled(PrimitiveStyle::with_stroke(HI8::new(self.hue, i), 1)).draw(self.d)
     }
 
     /// Light: filled amber when on, dark when off.
+    #[inline(never)]
     fn light(&mut self, x: i32, mid: i32, w: i32, h: i32, on: bool) -> Result<(), D::Error> {
         self.fill(x, mid - h / 2, w, h, if on { I_SEL } else { I_OFF })?;
         self.frame(x, mid - h / 2, w, h, if on { I_BRIGHT } else { I_FRAME })
     }
 
     /// Display window with the value, `<` `>` while it is edited.
+    #[inline(never)]
     fn window(&mut self, s: &str, x: i32, mid: i32, w: i32, sel: bool, editing: bool)
         -> Result<(), D::Error> {
         self.frame(x, mid - 14, w, 28, if sel { I_BRIGHT } else { I_FRAME })?;
@@ -111,6 +118,7 @@ impl<D: DrawTarget<Color = HI8>> Pen<'_, D> {
         Ok(())
     }
 
+    #[inline(never)]
     fn slider(&mut self, p: f32, mid: i32, sel: bool) -> Result<(), D::Error> {
         self.line(X_WIDGET, mid, X_WIDGET + W_WIDGET, mid, I_TRACK)?;
         for k in [0, 5, 10] {
@@ -122,6 +130,7 @@ impl<D: DrawTarget<Color = HI8>> Pen<'_, D> {
     }
 
     /// Frame around the selected row, double while it is edited.
+    #[inline(never)]
     fn select(&mut self, y: i32, h: i32, editing: bool) -> Result<(), D::Error> {
         self.frame(-HALF_W, y + 1, 2 * HALF_W, h - 2, if editing { I_SEL } else { I_FRAME })?;
         if editing {
@@ -131,12 +140,20 @@ impl<D: DrawTarget<Color = HI8>> Pen<'_, D> {
     }
 }
 
+/// The option's value as text, with the tick interrupt held off: formatting the
+/// fractional ones takes ~2 KiB of stack, which must not add up with the tick's.
+#[inline(never)]
+fn value_of(opt: &dyn OptionTrait) -> opts::OptionString {
+    critical_section::with(|_| opt.value())
+}
+
 /// Slider position 0..1. Not `percent()` for the -100..100 options: their range
 /// overflows its i8 arithmetic upstream.
+#[inline(never)]
 fn fraction(opt: &dyn OptionTrait) -> f32 {
     match opt.name() {
         "bias" | "fine" => {
-            let v = opt.value();
+            let v = value_of(opt);
             let digits = v.as_str().trim_end_matches(|c: char| !c.is_ascii_digit());
             digits.parse::<i32>().map_or(0.5, |n| (n + 100) as f32 / 200.0)
         }
@@ -145,6 +162,7 @@ fn fraction(opt: &dyn OptionTrait) -> f32 {
 }
 
 /// Draw the menu (every page but HELP), centred on (`cx`, `cy`).
+#[inline(never)]
 pub fn draw_menu<D>(d: &mut D, opts: &Opts, meter: &Meter, cx: i32, cy: i32, hue: u8)
     -> Result<(), D::Error>
 where D: DrawTarget<Color = HI8> {
@@ -163,6 +181,7 @@ where D: DrawTarget<Color = HI8> {
     }
 }
 
+#[inline(never)]
 fn header<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts) -> Result<(), D::Error> {
     p.text(&opts.preset.status.value, 0, Y_STATUS, I_BRIGHT, Alignment::Center)?;
     let page = opts.tracker.page.value;
@@ -184,6 +203,7 @@ fn header<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts) -> Result<(),
     Ok(())
 }
 
+#[inline(never)]
 fn upper(s: &str) -> heapless::String<32> {
     let mut u = heapless::String::new();
     for c in s.chars() {
@@ -192,6 +212,7 @@ fn upper(s: &str) -> heapless::String<32> {
     u
 }
 
+#[inline(never)]
 fn perform<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts) -> Result<(), D::Error> {
     let view = opts.view().options();
     let y0 = (Y_TOP + Y_BOTTOM - ROW_PERFORM * view.len() as i32) / 2;
@@ -212,6 +233,7 @@ fn perform<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts) -> Result<()
     Ok(())
 }
 
+#[inline(never)]
 fn rows<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts, top: i32) -> Result<(), D::Error> {
     let page = opts.tracker.page.value;
     let view = opts.view().options();
@@ -223,7 +245,7 @@ fn rows<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts, top: i32) -> Re
         let mid = y + h / 2;
         let sel = opts.selected() == Some(i);
         p.text(opt.name(), X_LABEL, mid, if sel { I_SEL } else { I_TEXT }, Alignment::Right)?;
-        let value = opt.value();
+        let value = value_of(*opt);
         let vi = if sel { I_SEL } else { I_BRIGHT };
         match opt.n_unique_values() {
             // numbers
@@ -262,6 +284,7 @@ fn rows<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts, top: i32) -> Re
 const ROW_METER: i32 = 36;
 
 /// Mic level on the threshold slider's scale, threshold mark, gate state.
+#[inline(never)]
 fn meter_rows<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts, m: &Meter)
     -> Result<(), D::Error> {
     let x_of = |db: i32| X_WIDGET + (db - METER_MIN_DB) * W_WIDGET / -METER_MIN_DB;
@@ -294,6 +317,7 @@ fn meter_rows<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts, m: &Meter
     p.text(state, X_WIDGET + 60, mid, if m.open { I_SEL } else { I_BRIGHT }, Alignment::Left)
 }
 
+#[inline(never)]
 fn cc_map<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts) -> Result<(), D::Error> {
     let view = opts.view().options();
     let n = view.len() as i32 / 2;
@@ -305,10 +329,10 @@ fn cc_map<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts) -> Result<(),
         let mut s: heapless::String<8> = heapless::String::new();
         write!(s, "{}  CC", k + 1).ok();
         p.text(&s, -160, mid, if sel(0) || sel(1) { I_SEL } else { I_TEXT }, Alignment::Right)?;
-        let cc = slot[0].value();
+        let cc = value_of(slot[0]);
         p.window(if cc == "0" { "--" } else { &cc }, -142, mid, 60, sel(0), opts.modify())?;
         if let Some(to) = slot.get(1) {
-            p.window(&to.value(), -44, mid, 200, sel(1), opts.modify())?;
+            p.window(&value_of(*to), -44, mid, 200, sel(1), opts.modify())?;
         }
         if sel(0) || sel(1) {
             p.select(y, ROW_MAX, false)?;

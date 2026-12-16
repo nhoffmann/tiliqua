@@ -13,9 +13,14 @@
 //!
 //! Step 4 (UI / accessibility): larger fonts (9x15 labels, 10x20 value line) and
 //! controls, fixed intensity levels (theme.rs maps them to colours).
+//!
+//! The Tiliqua screen is round (720x720, only the inscribed circle is visible):
+//! everything has to stay inside it on every page, checked on the host by
+//! `fw_test/test_panel.rs`. The `Y_*` positions are relative to the screen centre.
 
 use tiliqua_hal::embedded_graphics::{
-    mono_font::{ascii::{FONT_10X20, FONT_8X13, FONT_8X13_BOLD, FONT_9X15, FONT_9X15_BOLD},
+    mono_font::{ascii::{FONT_10X20, FONT_6X13, FONT_6X13_BOLD, FONT_8X13, FONT_9X15,
+                        FONT_9X15_BOLD},
                 MonoFont, MonoTextStyle},
     prelude::*,
     primitives::{Line, PrimitiveStyle, Rectangle},
@@ -35,6 +40,15 @@ const I_FRAME: u8 = 6;    // inactive frames
 const I_TEXT: u8 = 9;     // labels
 const I_BRIGHT: u8 = 11;  // values, active text
 const I_SEL: u8 = 15;     // selection, lit LEDs
+
+// Vertical layout, relative to the screen centre.
+pub const Y_PATCH: i32 = -225;      // patch display (top)
+pub const Y_SECTIONS: i32 = -125;   // section bar (text baseline)
+pub const Y_PANEL: i32 = -77;      // sliders (top)
+pub const Y_ROWS: i32 = -105;       // first row of the row pages (top)
+pub const Y_GRAPH: i32 = 181;       // envelope / waveform preview (top)
+/// Width of the slider pages (fits the circle at the sliders' height).
+pub const PANEL_W: i32 = 640;
 
 /// Pages drawn as panel sections (sliders / LED groups in columns).
 pub fn is_panel_page(page: Page) -> bool {
@@ -146,7 +160,7 @@ where D: DrawTarget<Color = HI8> {
         let mut line: heapless::String<40> = heapless::String::new();
         let _ = line.push_str(name);
         let _ = line.push_str(&status[g + 3..]);
-        text(d, &line, cx + 40, y + 42, &FONT_10X20, hue, I_BRIGHT, Alignment::Left)?;
+        text(d, &line, cx + 40, y + 42, &FONT_9X15, hue, I_BRIGHT, Alignment::Left)?;
         return Ok(());
     }
     let slot = (0..b.len().saturating_sub(1))
@@ -173,8 +187,8 @@ where D: DrawTarget<Color = HI8> {
 /// itself is selected, with arrows while it is being changed).
 pub fn draw_sections<D>(d: &mut D, opts: &Opts, cx: i32, y: i32, hue: u8) -> Result<(), D::Error>
 where D: DrawTarget<Color = HI8> {
-    const GAP: i32 = 24;    // room for the frame and the < > arrows
-    const CW: i32 = 8;      // FONT_8X13 advance
+    const GAP: i32 = 16;    // room for the frame and the < > arrows
+    const CW: i32 = 6;      // FONT_6X13 advance
     let total: i32 = SECTIONS.iter().map(|(_, s)| s.len() as i32 * CW).sum::<i32>()
         + GAP * (SECTIONS.len() as i32 - 1);
     let page_sel = opts.selected().is_none();
@@ -184,14 +198,14 @@ where D: DrawTarget<Color = HI8> {
         let w = name.len() as i32 * CW;
         let is_cur = *page == cur;
         let i = if is_cur { if page_sel { I_SEL } else { I_BRIGHT } } else { I_TEXT - 2 };
-        let font = if is_cur { &FONT_8X13_BOLD } else { &FONT_8X13 };
+        let font = if is_cur { &FONT_6X13_BOLD } else { &FONT_6X13 };
         text(d, name, x, y, font, hue, i, Alignment::Left)?;
         if is_cur {
-            Rectangle::new(Point::new(x - 5, y - 13), Size::new((w + 9) as u32, 19))
+            Rectangle::new(Point::new(x - 4, y - 12), Size::new((w + 7) as u32, 17))
                 .into_styled(stroke(hue, i)).draw(d)?;
             if page_sel && opts.modify() {
-                text(d, "<", x - 17, y, &FONT_8X13_BOLD, hue, I_SEL, Alignment::Left)?;
-                text(d, ">", x + w + 9, y, &FONT_8X13_BOLD, hue, I_SEL, Alignment::Left)?;
+                text(d, "<", x - 12, y, &FONT_6X13_BOLD, hue, I_SEL, Alignment::Left)?;
+                text(d, ">", x + w + 6, y, &FONT_6X13_BOLD, hue, I_SEL, Alignment::Left)?;
             }
         }
         x += w + GAP;
@@ -202,7 +216,7 @@ where D: DrawTarget<Color = HI8> {
 // --- panel ------------------------------------------------------------------------
 
 const SLIDER_H: i32 = 150;
-/// Maximum column width (8 columns = 880 px).
+/// Maximum column width (pages with few columns; 8 columns get PANEL_W / 8).
 const COL_MAX: i32 = 110;
 
 fn draw_slider<D>(d: &mut D, x: i32, y: i32, p: f32, sel: bool, hue: u8) -> Result<(), D::Error>
@@ -411,7 +425,7 @@ enum W {
     Button(&'static str),
 }
 
-const ROW_H: i32 = 44;
+const ROW_H: i32 = 40;
 
 /// (row label, [(option index on the page, widget)])
 type Row = (&'static str, &'static [(usize, W)]);

@@ -12,6 +12,8 @@ pub mod libbank;
 pub mod perf;
 #[path = "../fw/src/units.rs"]
 pub mod units;
+#[path = "../fw/src/panel.rs"]
+pub mod panel;
 #[path = "../fw/src/gesture.rs"]
 pub mod gesture;
 // micromath::F32Ext is only needed on the riscv target (no std float methods)
@@ -37,6 +39,8 @@ mod test_libbank;
 mod test_ui;
 #[cfg(test)]
 mod test_mathlib;
+#[cfg(test)]
+mod test_panel;
 
 /// LIB banks for the tests. The bank is global state (`libbank::install`), so
 /// every test that depends on it runs inside `testbank::with` (one at a time).

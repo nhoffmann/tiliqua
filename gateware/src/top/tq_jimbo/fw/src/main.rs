@@ -832,10 +832,11 @@ fn main() -> ! {
             // Juno-style screen (panel.rs): patch display always (like the 106's LED
             // display); section bar + panel / text menu while the menu is shown.
             let cx = (h_active / 2) as i32;
+            let cy = (v_active / 2) as i32;
             if !on_help_page {
                 let name = preset_ctl.active.map(preset::patch_name).unwrap_or("");
                 tiliqua_fw::panel::draw_patch(&mut display, &opts.preset.status.value, name,
-                                              cx, 58, HUE).ok();
+                                              cx, cy + tiliqua_fw::panel::Y_PATCH, HUE).ok();
             }
             if draw_options || on_help_page {
                 let page = opts.tracker.page.value;
@@ -843,12 +844,16 @@ fn main() -> ! {
                     draw::draw_options(&mut display, &*opts, h_active/2-30, v_active-100,
                                        HUE).ok();
                 } else {
-                    tiliqua_fw::panel::draw_sections(&mut display, &opts, cx, 150, HUE).ok();
+                    tiliqua_fw::panel::draw_sections(&mut display, &opts, cx,
+                                                     cy + tiliqua_fw::panel::Y_SECTIONS, HUE).ok();
                     if tiliqua_fw::panel::is_panel_page(page) {
-                        tiliqua_fw::panel::draw_panel(&mut display, &opts, cx, 200, 900,
+                        tiliqua_fw::panel::draw_panel(&mut display, &opts, cx,
+                                                      cy + tiliqua_fw::panel::Y_PANEL,
+                                                      tiliqua_fw::panel::PANEL_W,
                                                       perf_assign, HUE).ok();
                     } else if tiliqua_fw::panel::is_row_page(page) {
-                        tiliqua_fw::panel::draw_rows(&mut display, &opts, cx, 180, HUE).ok();
+                        tiliqua_fw::panel::draw_rows(&mut display, &opts, cx,
+                                                     cy + tiliqua_fw::panel::Y_ROWS, HUE).ok();
                     } else {
                         draw::draw_options(&mut display, &*opts, h_active/2-30, 175,
                                            HUE).ok();
@@ -868,7 +873,7 @@ fn main() -> ! {
                         }
                     });
                     draw::draw_adsr(&mut display,
-                        h_active/2-125, 470,
+                        h_active/2-125, (cy + tiliqua_fw::panel::Y_GRAPH) as u32,
                         250, 80,
                         opts.adsr.attack.value,
                         opts.adsr.decay.value,
@@ -884,7 +889,7 @@ fn main() -> ! {
                                  opts.dco.pulse.value == Switch::On, opts.dco.pw.value,
                                  opts.dco.sub.value);
                     draw::draw_waveform_preview(&mut display,
-                        h_active/2-125, 470,
+                        h_active/2-125, (cy + tiliqua_fw::panel::Y_GRAPH) as u32,
                         250, 80,
                         HUE,
                         &preview).ok();

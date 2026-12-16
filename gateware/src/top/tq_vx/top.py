@@ -24,7 +24,7 @@ mic -> gate -> comp -> drive -> dry + vocoder -> delay -> out
 level -> limiter -> out3. MIDI (TRS): notes play the 6-voice carrier; the
 FX octave (MIDI page) is reserved for performance keys. CC-MAP page: 8
 slots CC number (0 = off) -> target, default CC 7 = out level.
-Presets: 16 USER slots A1..B8 + 8 factory sounds F1..F8, holding GATE ..
+Presets: 16 USER slots A1..B8 + 8 factory sounds F1..F8, holding PERFORM ..
 DELAY (OUT, MIDI, CC-MAP, MISC are global). Program change loads them: bank select
 (CC 0) 0 = USER (program 0-15), 1 = factory (program 0-7).
 
@@ -32,21 +32,24 @@ DELAY (OUT, MIDI, CC-MAP, MISC are global). Program change loads them: bank sele
 
         Page     Parameters
         ────     ──────────
+        PERFORM  effects on / off (one press): gate comp drive vocoder
+                 delay body (bass + saturation)
         PRESET   bank (A B F) patch (1-8), status, write (press twice), init
         GATE     threshold hold attack release range, chop (ms duty edge)
         COMP     threshold ratio attack release makeup
         DRIVE    mode gain bias mix trim auto-trim bits decimate
         CARRIER  transpose fine spread level auto-level (divide by the
-                 sources' sum) saw pulse pw sub noise source
+                 sources' sum) even-level (same loudness in every
+                 octave) saw pulse pw sub noise source
         VOCODER  level attack release shift rotate freeze, freeze-bands
                  mute-bands (lows mids highs halves odd even ...)
-        MIX      dry vocoder
+        MIX      dry vocoder bass bass-follow saturate push
         DELAY    time feedback (to 200%: runaway) level freeze,
                  in1 (menu/cv/clock/midi) cv-min cv-max ratio
         OUT      level, limiter ceiling / release
         MIDI     channel fx-octave bend-range
         CC-MAP   cc1 to1 .. cc8 to8 (CC number, target option)
-        MISC     cc-highlight serial-debug save-opts wipe-opts
+        MISC     cc-highlight serial-debug theme save-opts wipe-opts
 
 Performance keys (MIDI page fx-octave, default C2..B2), active while held;
 1/16 etc. follow MIDI clock (else GATE chop-ms = 1/16):
@@ -104,6 +107,11 @@ class VxPeripheral(wiring.Component):
         """Channel filter. 0 = no filter, 1..16 = single MIDI channel."""
         value: csr.Field(csr.action.W, unsigned(5))
 
+    class GateStatus(csr.Register, access="r"):
+        """Gate meter: detector envelope (linear, 32767 = full scale), open flag."""
+        env: csr.Field(csr.action.R, unsigned(16))
+        is_open: csr.Field(csr.action.R, unsigned(1))
+
     def __init__(self, core=None):
         self.core = core
         # 8-bit address space: room for the FX parameter registers to come
@@ -112,6 +120,7 @@ class VxPeripheral(wiring.Component):
         self._midi_write    = regs.add("midi_write",     self.MidiWrite(),         offset=0x04)
         self._midi_read     = regs.add("midi_read",      self.MidiRead(),          offset=0x08)
         self._midi_ch_filt  = regs.add("midi_ch_filter", self.MidiChannelFilter(), offset=0x18)
+        self._gate_status   = regs.add("gate_status",    self.GateStatus(),        offset=0x1C)
         self._bridge = csr.Bridge(regs.as_memory_map())
         super().__init__({
             "bus": In(csr.Signature(addr_width=regs.addr_width, data_width=regs.data_width)),
@@ -131,6 +140,13 @@ class VxPeripheral(wiring.Component):
             self.core.param.payload.index.eq(self._param.f.index.w_data),
         ]
 
+
+        # gate meter (registered: no path from the audio core into the CPU bus)
+        g_env = Signal(16)
+        g_open = Signal()
+        m.d.sync += [g_env.eq(self.core.gate.env), g_open.eq(self.core.gate.is_open)]
+        m.d.comb += [self._gate_status.f.env.r_data.eq(g_env),
+                     self._gate_status.f.is_open.r_data.eq(g_open)]
 
         m.submodules.midi_ch_filt = midi_ch_filt = midi.MidiChannelFilter()
         wiring.connect(m, wiring.flipped(self.i_midi), midi_ch_filt.i)

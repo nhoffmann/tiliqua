@@ -10,6 +10,7 @@ use serde_derive::{Serialize, Deserialize};
 pub enum Page {
     #[default]
     Help,
+    Perform,
     Preset,
     Gate,
     Comp,
@@ -75,6 +76,15 @@ impl MidiChannel {
             _ => Some(self as u8),
         }
     }
+}
+
+/// Menu colours (theme.rs): grey / white with amber lights, or upstream's palette.
+#[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
+#[strum(serialize_all = "kebab-case")]
+pub enum Theme {
+    #[default]
+    Contrast,
+    Normal,
 }
 
 /// Preset bank (preset.rs): USER banks A / B (writable), F = factory (built in,
@@ -299,8 +309,10 @@ int_params!(Percent200Params<u16> { step: 5, min: 0, max: 200, format: IntFormat
 int_params!(Percent400Params<u16> { step: 5, min: 0, max: 400, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "%" } });
 int_params!(UnitParams<u16>       { step: 1024, min: 0, max: 32768, format: IntFormat::Scaled { divisor: 32768, precision: 2, suffix: "" } });
 button_params!(OneShotButtonParams { mode: ButtonMode::OneShot });
+button_params!(SwitchParams       { mode: ButtonMode::Toggle });
 
-// Gate
+// Gate (lowest threshold: always open)
+pub const GATE_OPEN_DB: i8 = -90;
 int_params!(GateThreshParams<i8>  { step: 1, min: -90, max: 0, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "dB" } });
 int_params!(HoldParams<u16>       { step: 10, min: 0, max: 1360, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "ms" } });
 int_params!(ShiftParams<u8>       { step: 1, min: 0, max: 15 });
@@ -343,6 +355,24 @@ int_params!(CcNumParams<u8>       { step: 1, min: 0, max: 119 });
 pub struct HelpOpts {
     #[option(0)]
     pub scroll: IntOption<ScrollParams>,
+}
+
+// Effects on / off (effects.rs): one press of the encoder toggles the selected
+// one; part of the presets. `body` = bass channel + saturation.
+#[derive(OptionPage, Clone)]
+pub struct PerformOpts {
+    #[option(true)]
+    pub gate: ButtonOption<SwitchParams>,
+    #[option(true)]
+    pub comp: ButtonOption<SwitchParams>,
+    #[option(true)]
+    pub drive: ButtonOption<SwitchParams>,
+    #[option(true)]
+    pub vocoder: ButtonOption<SwitchParams>,
+    #[option(true)]
+    pub delay: ButtonOption<SwitchParams>,
+    #[option(true)]
+    pub body: ButtonOption<SwitchParams>,
 }
 
 // Presets (preset.rs): bank / patch select a location (selecting loads it);
@@ -432,6 +462,10 @@ pub struct CarrierOpts {
     /// sub + noise), so mixing sources doesn't clip; saw alone is unchanged
     #[option]
     pub auto_level: EnumOption<OnOffDefaultOn>,
+    /// per-note level table (gateware `carrier.EVEN_LUT`): the vocoder is as
+    /// loud in every octave
+    #[option]
+    pub even_level: EnumOption<OnOffDefaultOn>,
     #[option]
     pub saw: EnumOption<OnOffDefaultOn>,
     #[option]
@@ -640,6 +674,8 @@ pub struct MiscOpts {
     pub cc_highlight: EnumOption<CcHighlight>,
     #[option]
     pub serial_debug: EnumOption<UsbMidiSerialDebug>,
+    #[option]
+    pub theme: EnumOption<Theme>,
     #[option(false)]
     pub save_opts: ButtonOption<OneShotButtonParams>,
     #[option(false)]
@@ -651,6 +687,8 @@ pub struct Opts {
     pub tracker: ScreenTracker<Page>,
     #[page(Page::Help)]
     pub help: HelpOpts,
+    #[page(Page::Perform)]
+    pub perform: PerformOpts,
     #[page(Page::Preset)]
     pub preset: PresetOpts,
     #[page(Page::Gate)]

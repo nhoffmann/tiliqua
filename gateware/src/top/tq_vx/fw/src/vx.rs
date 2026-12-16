@@ -29,6 +29,12 @@ impl Vx {
         self.registers.midi_read().read().bits()
     }
 
+    /// Gate detector: (envelope, 32767 = full scale; gate open).
+    pub fn gate_status(&mut self) -> (u16, bool) {
+        let r = self.registers.gate_status().read();
+        (r.env().bits(), r.is_open().bit())
+    }
+
     /// None = all channels, Some(1..16) = one channel.
     pub fn set_midi_channel_filter(&mut self, channel: Option<u8>)  {
         let value = channel.unwrap_or(0);

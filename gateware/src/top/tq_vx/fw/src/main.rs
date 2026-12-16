@@ -48,7 +48,7 @@ const MENU_SHOW_MS: u32 = 4000;
 #[cfg(feature = "sim_pages")]
 fn sim_step_pages(opts: &mut Opts) -> bool {
     use portable_atomic::{AtomicU32, Ordering};
-    const SIM_PAGE_TICKS: u32 = 80; // 400 ms per page
+    const SIM_PAGE_TICKS: u32 = 54; // 270 ms per page: all 14 within the harness's 5 s
     static TICKS: AtomicU32 = AtomicU32::new(0);
     let t = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
     if t % SIM_PAGE_TICKS != 0 {
@@ -158,6 +158,10 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
         // Core parameters (targets; the gateware smooths them)
         //
 
+        // Gate meter (GATE page)
+        let (env, open) = app.vx.gate_status();
+        app.meter.update(env, open, TICK_PERIOD_MS);
+
         let opts = &app.ui.opts;
         app.params.update(&mut app.vx, opts);
         app.vx.set_midi_channel_filter(opts.midi.channel.value.to_filter());
@@ -217,6 +221,7 @@ struct App {
     ui: Ui,
     vx: Vx,
     params: tiliqua_fw::params::ParamWriter,
+    meter: tiliqua_fw::effects::Meter,
     cc_map: CcMap,
     cc_key: u64,
     uptime_ms: u32,
@@ -236,6 +241,7 @@ impl App {
             ui,
             vx,
             params: tiliqua_fw::params::ParamWriter::new(),
+            meter: Default::default(),
             cc_map,
             cc_key,
             uptime_ms: 0,
@@ -437,11 +443,13 @@ fn main() -> ! {
 
         let h_active = display.size().width;
         let v_active = display.size().height;
+        // menu colours (MISC theme), written on change
+        let mut theme: Option<Theme> = None;
 
         loop {
 
             let (draw_options, save_opts, wipe_opts,
-                 preset_write, preset_init, program_change, now) = critical_section::with(|cs| {
+                 preset_write, preset_init, program_change, now, meter) = critical_section::with(|cs| {
                 let mut app = app.borrow_ref_mut(cs);
                 copy_opts(opts, &app.ui.opts);
                 let save_opts = app.ui.opts.misc.save_opts.poll();
@@ -450,6 +458,7 @@ fn main() -> ! {
                 let preset_init = app.ui.opts.preset.init.poll();
                 let program_change = core::mem::take(&mut app.program_change);
                 let now = app.uptime_ms;
+                let meter = app.meter;
 
                 (app.ui.draw() || app.ui.encoder_recently_touched(MENU_SHOW_MS),
                  save_opts,
@@ -457,7 +466,8 @@ fn main() -> ! {
                  preset_write,
                  preset_init,
                  program_change,
-                 now)
+                 now,
+                 meter)
             });
 
             #[cfg(feature = "sim_stack")]
@@ -574,13 +584,18 @@ fn main() -> ! {
 
             let on_help_page = opts.tracker.page.value == Page::Help;
 
-            if draw_options || on_help_page {
+            if theme != Some(opts.misc.theme.value) {
+                theme = Some(opts.misc.theme.value);
+                tiliqua_fw::theme::apply(opts.misc.theme.value, &mut display);
+            }
+
+            if draw_options || tiliqua_fw::panel::stays(opts.tracker.page.value) {
                 if on_help_page {
                     draw::draw_options(&mut display, &*opts, h_active/2-30, v_active-100,
                                        HUE).ok();
                 } else {
-                    draw::draw_options(&mut display, &*opts, h_active/2-30, 175,
-                                       HUE).ok();
+                    tiliqua_fw::panel::draw_menu(&mut display, opts, &meter, (h_active / 2) as i32,
+                                                 (v_active / 2) as i32, HUE).ok();
                 }
                 draw::draw_name(&mut display, h_active/2, v_active-50, HUE,
                                 &bootinfo.manifest.name, &bootinfo.manifest.tag, &modeline).ok();

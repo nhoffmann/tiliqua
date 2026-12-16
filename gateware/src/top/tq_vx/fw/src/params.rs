@@ -7,6 +7,7 @@
 
 use micromath::F32Ext;
 
+use crate::effects::Effects;
 use crate::options::*;
 use crate::pac::constants::*;
 use crate::Vx;
@@ -70,16 +71,22 @@ impl ParamWriter {
 
     /// Bring every gateware parameter in line with the options.
     pub fn update(&mut self, vx: &mut Vx, o: &Opts) {
+        let fx = Effects::of(o);
+        let v = fx.key_mask();
+        self.put(vx, P_PERF_MASK, v, || v);
+
         // MIDI front end
-        let fx = o.midi.fx_octave.value.raw();
-        self.put(vx, P_MIDI_FX_OCTAVE, fx, || fx);
+        let v = o.midi.fx_octave.value.raw();
+        self.put(vx, P_MIDI_FX_OCTAVE, v, || v);
         let br = o.midi.bend_range.value as i32;
         self.put(vx, P_MIDI_BEND_RANGE, br, || br);
 
         // Gate
         let g = &o.gate;
-        let v = g.threshold.value as i32;
-        self.put(vx, P_GATE_THRESHOLD, v, || ((32768.0 * db_lin(v as f32)).round() as i32).clamp(1, 32767));
+        // lowest setting = always open
+        let v = if fx.gate { g.threshold.value as i32 } else { GATE_OPEN_DB as i32 };
+        self.put(vx, P_GATE_THRESHOLD, v, || if v <= GATE_OPEN_DB as i32 { 0 } else {
+            ((32768.0 * db_lin(v as f32)).round() as i32).clamp(1, 32767) });
         let v = g.hold.value as u32;
         self.put(vx, P_GATE_HOLD, v as i32, || ms_samples(v).min(65535));
         let v = g.attack.value as i32;
@@ -89,7 +96,7 @@ impl ParamWriter {
         let v = g.range.value as i32;
         self.put(vx, P_GATE_FLOOR, v, || if v <= -80 { 0 } else {
             ((65536.0 * db_lin(v as f32)).round() as i32).min(65536) });
-        let v = on(g.chop.value);
+        let v = on(g.chop.value) & fx.gate as i32;
         self.put(vx, P_GATE_CHOP, v, || v);
         self.put(vx, P_GATE_CHOP_SYNC, 0, || 0);
         let v = g.chop_ms.value as u32;
@@ -103,13 +110,13 @@ impl ParamWriter {
         let c = &o.comp;
         let v = c.threshold.value as i32;
         self.put(vx, P_COMP_THRESHOLD, v, || db_to_lg(v as f32));
-        let v = c.ratio.value.slope();
+        let v = if fx.comp { c.ratio.value.slope() } else { 0 };
         self.put(vx, P_COMP_SLOPE, v, || v);
         let v = c.attack.value as u32;
         self.put(vx, P_COMP_ATTACK, v as i32, || coef_for_ms(v));
         let v = c.release.value as u32;
         self.put(vx, P_COMP_RELEASE, v as i32, || coef_for_ms(v));
-        let v = c.makeup.value as i32;
+        let v = if fx.comp { c.makeup.value as i32 } else { 0 };
         self.put(vx, P_COMP_MAKEUP, v, || db_to_lg(v as f32));
 
         // Drive
@@ -120,13 +127,17 @@ impl ParamWriter {
         self.put(vx, P_DRIVE_DRIVE, gain, || ((256.0 * db_lin(gain as f32)).round() as i32).min(65535));
         let v = d.bias.value as i32;
         self.put(vx, P_DRIVE_BIAS, v, || v * 32767 / 100);
-        let v = d.mix.value;
+        let v = if fx.drive { d.mix.value } else { 0 };
         self.put(vx, P_DRIVE_MIX, v as i32, || pct(v, 32768));
         // trim (Q14), with auto trim ~ 1 / min(drive, 8) (+18 dB cap): keeps
         // soft / hard / fold near the dry loudness
         let trim = d.trim.value as i32;
         let auto = on_d(d.auto_trim.value);
-        self.put(vx, P_DRIVE_TRIM, (gain << 16) | ((trim & 0xFF) << 8) | auto, || {
+        let key = if fx.drive { (gain << 16) | ((trim & 0xFF) << 8) | auto } else { -1 };
+        self.put(vx, P_DRIVE_TRIM, key, || {
+            if !fx.drive {
+                return 16384;
+            }
             let comp = if auto == 1 { -(gain.min(18) as f32) } else { 0.0 };
             ((16384.0 * db_lin(trim as f32 + comp)).round() as i32).min(65535)
         });
@@ -147,6 +158,8 @@ impl ParamWriter {
         // its own key: it depends on level, auto, saw, pulse, sub and noise
         let v = k.level_raw();
         self.put(vx, P_CAR_LEVEL, v, || v);
+        let v = on_d(k.even_level.value);
+        self.put(vx, P_CAR_EVEN, v, || v);
         let v = on_d(k.saw.value);
         self.put(vx, P_CAR_SAW_EN, v, || v);
         let v = on(k.pulse.value);
@@ -163,9 +176,8 @@ impl ParamWriter {
         // Vocoder
         let w = &o.vocoder;
         // vocoder level x MIX vocoder (the vocoder output is also the mixer)
-        let mv = o.mix.vocoder.value as i32;
-        let v = w.level.value as i32;
-        self.put(vx, P_VOC_LEVEL, (v << 16) | mv, || (22000 * v / 100 * mv / 100).min(65535));
+        let v = fx.voc_level(o);
+        self.put(vx, P_VOC_LEVEL, v, || v);
         let v = w.attack.value as u32;
         self.put(vx, P_VOC_ENV_ATK, v as i32, || coef_for_ms(v).min(65535));
         let v = w.release.value as u32;
@@ -182,25 +194,26 @@ impl ParamWriter {
         self.put(vx, P_VOC_MUTE_MASK, v, || v);
 
         // Mix: dry voice into the vocoder output (Q14)
-        let v = o.mix.dry.value;
+        let v = fx.dry(o);
         self.put(vx, P_VOC_DRY_LEVEL, v as i32, || pct(v, 16384).min(65535));
         // Mix: bass channel and output saturation (body.py, Q15)
-        let v = o.mix.bass.value;
-        self.put(vx, P_BODY_LEVEL, v as i32, || pct(v, 32768).min((1 << 17) - 1));
+        let v = fx.bass(o);
+        self.put(vx, P_BODY_LEVEL, v, || v);
         let v = o.mix.bass_follow.value;
         self.put(vx, P_BODY_FOLLOW, v as i32, || pct(v, 32768));
-        let v = o.mix.saturate.value;
+        let v = if fx.body { o.mix.saturate.value } else { 0 };
         self.put(vx, P_BODY_DRIVE, v as i32, || pct(v, 32768));
 
         // Delay
         let e = &o.delay;
         let v = e.time.value as u32;
         self.put(vx, P_DLY_TIME, v as i32, || ms_samples(v).clamp(1, (1 << 20) - 1));
-        let v = e.feedback.value;
+        self.put(vx, P_DLY_SEND, fx.delay as i32, || fx.delay as i32);
+        let v = fx.feedback(o);
         self.put(vx, P_DLY_FEEDBACK, v as i32, || pct(v, 32768).min(65535));
         let v = e.level.value;
         self.put(vx, P_DLY_LEVEL, v as i32, || pct(v, 32768));
-        let v = on(e.freeze.value);
+        let v = on(e.freeze.value) & fx.delay as i32;
         self.put(vx, P_DLY_FREEZE, v, || v);
         let v = e.in1.value as i32;
         self.put(vx, P_DTIME_MODE, v, || v);

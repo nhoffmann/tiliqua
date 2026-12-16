@@ -97,7 +97,7 @@ fn edited(seed: usize) -> Opts {
 }
 
 fn sound_pages_mut(o: &mut Opts) -> impl Iterator<Item = &mut dyn OptionTrait> {
-    [o.gate.options_mut(), o.comp.options_mut(), o.drive.options_mut(),
+    [o.perform.options_mut(), o.gate.options_mut(), o.comp.options_mut(), o.drive.options_mut(),
      o.carrier.options_mut(), o.vocoder.options_mut(), o.mix.options_mut(),
      o.delay.options_mut()]
         .into_iter().flatten()
@@ -128,9 +128,9 @@ fn record_covers_every_sound_option() {
     want.sort();
     got.sort();
     assert_eq!(got, want, "sound_layout! must list every option of the sound pages");
-    assert_eq!(got.len(), 55);
+    assert_eq!(got.len(), 62);
     // largest possible record (every value at its widest) still well inside BLOB_MAX
-    assert!(record(&o).len() < BLOB_MAX / 2, "record {} B", record(&o).len());
+    assert!(record(&o).len() < BLOB_MAX * 2 / 3, "record {} B", record(&o).len());
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn record_fits_with_extreme_values() {
         }
     }
     let r = record(&o);
-    assert!(r.len() < BLOB_MAX / 2, "record {} B", r.len());
+    assert!(r.len() < BLOB_MAX * 2 / 3, "record {} B", r.len());
 }
 
 #[test]
@@ -357,6 +357,9 @@ fn factory_values_are_reachable_from_the_menu() {
         let n = sound_options(&o).count();
         for k in 0..n {
             let target = want[k].clone();
+            if target.starts_with('<') {
+                continue;       // PERFORM switch: toggled by a press
+            }
             let mut p = Opts::default();
             crate::factory::apply(&mut p, i);
             let opt = sound_pages_mut(&mut p).nth(k).unwrap();

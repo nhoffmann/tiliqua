@@ -11,6 +11,8 @@ path = "lib.rs"
 
 [dependencies]
 opts = { path = "../../../rs/opts" }
+tiliqua-hal = { path = "../../../rs/hal", default-features = false }
+tiliqua-lib = { path = "../../../rs/lib" }
 heapless = "0.9.3"
 log = "0.4.17"
 strum_macros = "0.28.0"
@@ -25,6 +27,9 @@ embassy-embedded-hal = "0.6.0"
 embassy-sync = "0.8.0"
 micromath = "2.1.0"
 portable-atomic = "1.15.0"
+
+[dev-dependencies]
+critical-section = { version = "1.1.2", features = ["std"] }
 
 # as the firmware (fw/Cargo.toml): the upstream option ticks rely on wrapping
 # at the type limits (e.g. a u8 option with max 255)

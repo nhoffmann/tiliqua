@@ -4,7 +4,7 @@ Menu screenshots of the TQ-VX build without hardware: one PNG per menu page.
 
 Runs the upstream full-SoC Verilator simulation (``tq-vx sim``: gateware + CPU +
 real firmware, video frames as BMP) with the firmware built with
-``--features sim_pages``, which steps to the next menu page every 400 ms (the
+``--features sim_pages``, which steps to the next menu page every 270 ms (the
 harness has no encoder) and logs ``sim_pages: page <name>`` on the UART. The last
 frame before each page change is saved as ``<nn>_<page>.png``, cropped to the
 menu block (``--full`` keeps the whole frame).
@@ -28,7 +28,7 @@ subprocess calls at runtime:
   ``sim_pages`` firmware (``firmware_sim.bin``, built next to ``firmware.bin``).
 - the simulator binary: not run by ``sim.py``; started here under a pty
   (line-buffered UART log), stopped after the last page. The upstream harness
-  ends after 5 s simulated time (``sim_time``), so boot + 11 of the 12 pages (MISC not reached) x 400 ms fit.
+  ends after 5 s simulated time (``sim_time``), so boot (~0.8 s) + 14 pages x 270 ms fit.
 """
 
 import argparse
@@ -49,7 +49,7 @@ FRAMES_LAST_PAGE = 24      # frames to wait on the last page before stopping
 TIMEOUT_S = 1800
 
 # Menu crop: the menu is a small block on an otherwise black frame. The previous
-# page is still fading out when a page is captured (400 ms per page); its pixels
+# page is still fading out when a page is captured (270 ms per page); its pixels
 # are dimmer (green <= ~52) than the live menu text and drawings (green >= ~70).
 CROP_GREEN = 60
 CROP_FOOTER = 80            # bottom rows with the title / version line

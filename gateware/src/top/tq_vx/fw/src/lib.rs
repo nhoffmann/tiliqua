@@ -10,10 +10,13 @@ hal::impl_tiliqua_soc_pac!();
 pub mod handlers;
 tiliqua_lib::impl_tick!(Clint);
 
+pub mod effects;
 pub mod factory;
 pub mod options;
+pub mod panel;
 pub mod params;
 pub mod preset;
+pub mod theme;
 pub mod vx;
 
 #[cfg(feature = "stack_watch")]

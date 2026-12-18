@@ -152,3 +152,12 @@ fn key_names_and_actions() {
         }
     }
 }
+
+#[test]
+fn playing_keeps_the_menu() {
+    let lin = |db: f32| (32768.0 * 10f32.powf(db / 20.0)) as u16;
+    assert!(voice_present(lin(-40.0), -45));
+    assert!(!voice_present(lin(-50.0), -45));
+    assert!(!voice_present(lin(-70.0), -90), "always-open gate: only real input counts");
+    assert!(voice_present(lin(-55.0), -90));
+}

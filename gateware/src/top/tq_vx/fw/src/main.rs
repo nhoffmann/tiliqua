@@ -119,6 +119,10 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
                 break;
             }
             app.ui.midi_activity();
+            if matches!(MidiMessage::try_parse_slice(&[(midi_word & 0xFF) as u8, (midi_word >> 8) as u8, (midi_word >> 16) as u8]),
+                        Ok(MidiMessage::NoteOn(_, _, v)) if u8::from(v) > 0) {
+                app.played_ms = app.uptime_ms;     // a note keeps the menu on screen
+            }
 
             let bytes = [
                 (midi_word & 0xFF) as u8,
@@ -166,6 +170,9 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
         let (env, open, keys) = app.vx.gate_status();
         app.meter.update(env, open, TICK_PERIOD_MS);
         app.meter.keys = keys;
+        if tiliqua_fw::effects::voice_present(env, app.ui.opts.gate.threshold.value) {
+            app.played_ms = app.uptime_ms;
+        }
 
         let opts = &app.ui.opts;
         app.params.update(&mut app.vx, opts);
@@ -227,6 +234,8 @@ struct App {
     vx: Vx,
     params: tiliqua_fw::params::ParamWriter,
     meter: tiliqua_fw::effects::Meter,
+    // last MIDI note-on or voice at the input (uptime ms): keeps the menu shown
+    played_ms: u32,
     cc_map: CcMap,
     cc_key: u64,
     uptime_ms: u32,
@@ -247,6 +256,7 @@ impl App {
             vx,
             params: tiliqua_fw::params::ParamWriter::new(),
             meter: Default::default(),
+            played_ms: 0,
             cc_map,
             cc_key,
             uptime_ms: 0,
@@ -465,7 +475,8 @@ fn main() -> ! {
                 let now = app.uptime_ms;
                 let meter = app.meter;
 
-                (app.ui.draw() || app.ui.encoder_recently_touched(MENU_SHOW_MS),
+                (app.ui.draw() || app.ui.encoder_recently_touched(MENU_SHOW_MS)
+                     || now.wrapping_sub(app.played_ms) < MENU_SHOW_MS,
                  save_opts,
                  wipe_opts,
                  preset_write,

@@ -133,6 +133,14 @@ impl Effects {
 // --- gate meter -------------------------------------------------------------
 
 pub const METER_MIN_DB: i32 = -90;
+/// Quietest input that counts as playing (keeps the menu on screen), whatever
+/// the gate threshold: a gate set to "always open" must not keep it on forever.
+pub const PLAYING_MIN_DB: i32 = -60;
+
+/// The voice is sounding: input level at or above the gate threshold (dB).
+pub fn voice_present(env: u16, threshold_db: i8) -> bool {
+    level_db(env) >= (threshold_db as i32).max(PLAYING_MIN_DB)
+}
 const PEAK_HOLD_MS: u32 = 1000;
 
 /// Level in dBFS of a linear envelope (32768 = full scale), within 0.6 dB;

@@ -105,6 +105,9 @@ impl ParamWriter {
         self.put(vx, P_GATE_CHOP_DUTY, v as i32, || pct(v, 256).min(255));
         let v = g.chop_edge.value as i32;
         self.put(vx, P_GATE_CHOP_EDGE, v, || v);
+        // gate CV ramp: 5 V (20000) over `cv-ramp` ms, 0 = jump
+        let v = g.cv_ramp.value as i32;
+        self.put(vx, P_GATE_CV_STEP, v, || if v == 0 { 20000 } else { (20000 + 48 * v - 1) / (48 * v) });
 
         // Compressor
         let c = &o.comp;

@@ -29,10 +29,11 @@ impl Vx {
         self.registers.midi_read().read().bits()
     }
 
-    /// Gate detector: (envelope, 32767 = full scale; gate open).
-    pub fn gate_status(&mut self) -> (u16, bool) {
+    /// Gate detector (envelope, 32767 = full scale; gate open) and the held
+    /// performance-octave keys (bit = note % 12).
+    pub fn gate_status(&mut self) -> (u16, bool, u16) {
         let r = self.registers.gate_status().read();
-        (r.env().bits(), r.is_open().bit())
+        (r.env().bits(), r.is_open().bit(), r.fx_keys().bits())
     }
 
     /// None = all channels, Some(1..16) = one channel.

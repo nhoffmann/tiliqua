@@ -33,9 +33,10 @@ DELAY (OUT, MIDI, CC-MAP, MISC are global). Program change loads them: bank sele
         Page     Parameters
         ────     ──────────
         PERFORM  effects on / off (one press): gate comp drive vocoder
-                 delay body (bass + saturation)
+                 delay body (bass + saturation); shows held FX keys
         PRESET   bank (A B F) patch (1-8), status, write (press twice), init
-        GATE     threshold hold attack release range, chop (ms duty edge)
+        GATE     threshold hold attack release range, chop (ms duty edge),
+                 cv-ramp (out2 rise / fall, 0 = jump)
         COMP     threshold ratio attack release makeup
         DRIVE    mode gain bias mix trim auto-trim bits decimate
         CARRIER  transpose fine spread level auto-level (divide by the
@@ -108,9 +109,11 @@ class VxPeripheral(wiring.Component):
         value: csr.Field(csr.action.W, unsigned(5))
 
     class GateStatus(csr.Register, access="r"):
-        """Gate meter: detector envelope (linear, 32767 = full scale), open flag."""
+        """Gate meter: detector envelope (linear, 32767 = full scale), open flag;
+        held performance-octave keys (bit = note % 12, before the PERFORM mask)."""
         env: csr.Field(csr.action.R, unsigned(16))
         is_open: csr.Field(csr.action.R, unsigned(1))
+        fx_keys: csr.Field(csr.action.R, unsigned(12))
 
     def __init__(self, core=None):
         self.core = core
@@ -144,9 +147,12 @@ class VxPeripheral(wiring.Component):
         # gate meter (registered: no path from the audio core into the CPU bus)
         g_env = Signal(16)
         g_open = Signal()
-        m.d.sync += [g_env.eq(self.core.gate.env), g_open.eq(self.core.gate.is_open)]
+        g_keys = Signal(12)
+        m.d.sync += [g_env.eq(self.core.gate.env), g_open.eq(self.core.gate.is_open),
+                     g_keys.eq(self.core.fx_keys)]
         m.d.comb += [self._gate_status.f.env.r_data.eq(g_env),
-                     self._gate_status.f.is_open.r_data.eq(g_open)]
+                     self._gate_status.f.is_open.r_data.eq(g_open),
+                     self._gate_status.f.fx_keys.r_data.eq(g_keys)]
 
         m.submodules.midi_ch_filt = midi_ch_filt = midi.MidiChannelFilter()
         wiring.connect(m, wiring.flipped(self.i_midi), midi_ch_filt.i)

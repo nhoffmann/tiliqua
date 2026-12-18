@@ -48,6 +48,14 @@ DELAY_BASE = 0x800000           # PSRAM byte offsets (upper 8 MiB, as the stock 
 DELAY_LEN = 1 << 20             # 21.8 s
 
 GATE_HIGH = 20000               # 5 V (4000 per volt)
+# Gate CV (out2) ramps by ``gate_cv_step`` per sample instead of jumping: a 5 V
+# step on a patched cable clicked (user, rack module, 2026-12-18). Default 2 ms.
+GATE_CV_STEP = -(-GATE_HIGH // 96)
+
+
+def gate_cv_next(cv, is_open, step):
+    """Next out2 value (model of the core's ramp)."""
+    return min(cv + step, GATE_HIGH) if is_open else max(cv - step, 0)
 PARAM_BITS = 24
 
 
@@ -88,6 +96,7 @@ class VxCore(wiring.Component):
         # performance keys allowed to act (bit = note % 12): the firmware masks
         # the keys of effects that are switched off (PERFORM page)
         self.perf_mask = Signal(12, init=0xFFF, name="perf_mask")
+        self.gate_cv_step = Signal(16, init=GATE_CV_STEP, name="gate_cv_step")
         # held performance-octave keys (bit = note % 12), for the momentary actions
         self.fx_keys = self.midi.fx_keys
         super().__init__()
@@ -117,6 +126,7 @@ class VxCore(wiring.Component):
         block("body", self.body)
         block("lim", self.dyn, [f"{k}_1" for k in DYN_PARAMS], {f"{k}_1": k for k in DYN_PARAMS})
         t.append(("perf_mask", self.perf_mask))
+        t.append(("gate_cv_step", self.gate_cv_step))
         assert len(t) <= 256
         return t
 
@@ -239,7 +249,17 @@ class VxCore(wiring.Component):
             self.o.valid.eq(dyn.o_1.valid),
             dyn.o_1.ready.eq(self.o.ready),
         ]
-        lanes = [carrier_s, env_cv, Mux(g.is_open, GATE_HIGH, 0)[:16]]
+        # gate CV: linear ramp toward 5 V / 0 V, one step per output frame
+        gate_cv = Signal(unsigned(15))
+        up = Signal(unsigned(17))
+        down = Signal(signed(17))
+        m.d.comb += [up.eq(gate_cv + regs["gate_cv_step"]), down.eq(gate_cv - regs["gate_cv_step"])]
+        with m.If(self.o.valid & self.o.ready):
+            with m.If(g.is_open):
+                m.d.sync += gate_cv.eq(Mux(up >= GATE_HIGH, GATE_HIGH, up))
+            with m.Else():
+                m.d.sync += gate_cv.eq(Mux(down <= 0, 0, down))
+        lanes = [carrier_s, env_cv, gate_cv]
         for k, t in enumerate(self.debug_taps):
             lanes[k] = taps[t]
         # every lane exactly 16 bits (a narrower expression would shift the
@@ -260,7 +280,7 @@ class VxCore(wiring.Component):
 
 
 class ChainModel:
-    """Bit-exact reference for out3 (and out0) of ``VxCore``: the block models
+    """Bit-exact reference for out3 (and out0, out2) of ``VxCore``: the block models
     composed in chain order. ``params``: {param name: value} as on the
     parameter bus (applied from the first sample). The delay is
     modelled from the moment its PSRAM is cleared (the gateware passes dry
@@ -284,6 +304,7 @@ class ChainModel:
         self.dly = delay.DelayModel(DELAY_LEN, **sub("dly"))
         self.body = body.BodyModel(**sub("body"))
         self.lim = dynamics.DynamicsModel(dynamics.LIMIT_DEFAULTS, **sub("lim"))
+        self.gate_cv = 0
 
     def step(self, frame):
         x, in2 = int(frame[0]), int(frame[2])
@@ -295,4 +316,6 @@ class ChainModel:
         y, _ = self.dly.step(y)
         y, _, _ = self.body.step(y, carrier, voice)
         y, _ = self.lim.step(y)
-        return y, in2
+        cv = self.gate_cv
+        self.gate_cv = gate_cv_next(cv, self.gate.is_open, self.p.get("gate_cv_step", GATE_CV_STEP))
+        return y, in2, cv

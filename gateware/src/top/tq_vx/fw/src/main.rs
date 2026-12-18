@@ -163,8 +163,9 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
         //
 
         // Gate meter (GATE page)
-        let (env, open) = app.vx.gate_status();
+        let (env, open, keys) = app.vx.gate_status();
         app.meter.update(env, open, TICK_PERIOD_MS);
+        app.meter.keys = keys;
 
         let opts = &app.ui.opts;
         app.params.update(&mut app.vx, opts);

@@ -318,6 +318,7 @@ int_params!(HoldParams<u16>       { step: 10, min: 0, max: 1360, format: IntForm
 int_params!(ShiftParams<u8>       { step: 1, min: 0, max: 15 });
 int_params!(RelShiftParams<u8>    { step: 1, min: 0, max: 20 });
 int_params!(RangeParams<i8>       { step: 2, min: -80, max: 0, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "dB" } });
+int_params!(CvRampParams<u8>      { step: 1, min: 0, max: 50, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "ms" } });
 int_params!(ChopMsParams<u16>     { step: 5, min: 10, max: 2000, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "ms" } });
 
 // Compressor / limiter
@@ -412,6 +413,9 @@ pub struct GateOpts {
     pub chop_duty: IntOption<PercentParams>,
     #[option(3)]
     pub chop_edge: IntOption<ShiftParams>,
+    /// out2 (gate CV) rise / fall time: a 5 V jump clicked on a patched cable
+    #[option(2)]
+    pub cv_ramp: IntOption<CvRampParams>,
 }
 
 #[derive(OptionPage, Clone)]

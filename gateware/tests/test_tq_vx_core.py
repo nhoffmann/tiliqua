@@ -42,7 +42,7 @@ class TableTests(unittest.TestCase):
         self.assertTrue(all(len(p) <= 24 for _, p in t))
         for must in ("gate_threshold", "comp_makeup", "voc_shift", "dly_feedback", "lim_threshold",
                      "voc_dry_level", "lim_makeup", "car_src", "body_level", "body_follow",
-                     "body_drive", "dly_send", "car_even", "perf_mask"):
+                     "body_drive", "dly_send", "car_even", "perf_mask", "gate_cv_step"):
             self.assertIn(must, names)
 
 
@@ -56,6 +56,7 @@ class ChainTests(unittest.TestCase):
         n = 12000
         frames = np.zeros((n, 4), dtype=np.int64)
         frames[:, 0] = voice_like(n)
+        frames[9000:, 0] = 0                                         # silence: the gate closes
         frames[:, 2] = saw(n)
         params = dict(car_src=1, dly_level=0,
                       gate_threshold=300, comp_slope=230, comp_makeup=400,
@@ -69,6 +70,12 @@ class ChainTests(unittest.TestCase):
         m = ChainModel(params)
         exp = np.array([m.step(f) for f in frames])
         self.assertTrue(np.array_equal(out[:, 0], exp[:, 1]))        # out0 = carrier (in2)
+        # out2 = gate CV: ramps (no 5 V jumps), opens and closes
+        bad2 = np.flatnonzero(out[:, 2] != exp[:, 2])
+        self.assertEqual(len(bad2), 0, f"out2 first mismatch at {bad2[:5]}")
+        self.assertLessEqual(np.abs(np.diff(out[:, 2])).max(), 209)
+        self.assertEqual(out[:, 2].max(), 20000)
+        self.assertGreater(np.count_nonzero(np.diff(out[:, 2]) < 0), 0)
         # 0 samples added (again since the microcoded vocoder, 2026-12-11; 1 sample
         # 2026-12-10..11): the codec takes sample k's result in frame k
         self.assertTrue(np.all(rec["stamp"][:n] == np.arange(n)))

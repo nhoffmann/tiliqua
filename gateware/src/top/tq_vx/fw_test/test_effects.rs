@@ -95,7 +95,7 @@ fn switches_are_part_of_a_preset_and_old_presets_load_with_all_on() {
     let drop = [o.perform.gate.key().value(), o.perform.comp.key().value(),
                 o.perform.drive.key().value(), o.perform.vocoder.key().value(),
                 o.perform.delay.key().value(), o.perform.body.key().value(),
-                o.carrier.even_level.key().value()];
+                o.carrier.even_level.key().value(), o.gate.cv_ramp.key().value()];
     let (mut old, mut pos) = (vec![buf[0], 0], 2);
     while pos < n {
         let end = pos + 5 + buf[pos + 4] as usize;
@@ -129,4 +129,26 @@ fn meter_level() {
         m.update(0, false, 5);
     }
     assert_eq!(m.peak, 0);
+}
+
+#[test]
+fn key_names_and_actions() {
+    let mut o = Opts::default();
+    assert_eq!(key_name(0, &o).as_str(), "C2");
+    assert_eq!(key_name(6, &o).as_str(), "F#2");
+    o.midi.fx_octave.tick_down();
+    assert_eq!(key_name(11, &o).as_str(), "B1");
+    // every key that acts is masked by its effect's switch (gate chop stays)
+    for k in 0..12 {
+        if let Some((_, f)) = key_action(k) {
+            let mut off = Opts::default();
+            match f {
+                Fx::Drive => off.perform.drive.value = false,
+                Fx::Vocoder => off.perform.vocoder.value = false,
+                Fx::Delay => off.perform.delay.value = false,
+                _ => continue,
+            }
+            assert_eq!(Effects::of(&off).key_mask() >> k & 1, 0, "key {k}");
+        }
+    }
 }

@@ -4,7 +4,8 @@
 //! used for the HELP page.
 //!
 //! - Header: preset status, then previous page, current page (framed), next page.
-//! - PERFORM: one large light per effect; a press toggles the selected one.
+//! - PERFORM: one large light per effect; a press toggles the selected one. While
+//!   FX-octave keys are held, their note and effect are listed below.
 //! - GATE: mic level above the threshold slider on the same scale, gate state.
 //! - CC-MAP: one row per slot (CC number, target).
 //!
@@ -23,7 +24,7 @@ use tiliqua_hal::embedded_graphics::{
 use tiliqua_lib::color::HI8;
 use opts::{OptionTrait, Options};
 
-use crate::effects::{level_db, Meter, METER_MIN_DB};
+use crate::effects::{key_action, key_name, level_db, Effects, Meter, METER_MIN_DB};
 use crate::options::{Opts, Page, GATE_OPEN_DB};
 
 const I_OFF: u8 = 3;      // unlit light
@@ -39,7 +40,8 @@ const Y_HEADER: i32 = -232;
 const Y_TOP: i32 = -206;        // rows between these two
 const Y_BOTTOM: i32 = 234;
 const ROW_MAX: i32 = 44;
-const ROW_PERFORM: i32 = 64;
+const ROW_PERFORM: i32 = 54;
+const KEY_LINES: i32 = 3;      // held keys listed under the PERFORM switches
 const X_LABEL: i32 = -98;       // labels end here
 const X_WIDGET: i32 = -80;
 const W_WIDGET: i32 = 180;
@@ -171,7 +173,7 @@ where D: DrawTarget<Color = HI8> {
     header(&mut p, opts)?;
     match page {
         Page::Help => Ok(()),
-        Page::Perform => perform(&mut p, opts),
+        Page::Perform => perform(&mut p, opts, meter),
         Page::CcMap => cc_map(&mut p, opts),
         Page::Gate => {
             meter_rows(&mut p, opts, meter)?;
@@ -213,9 +215,9 @@ fn upper(s: &str) -> heapless::String<32> {
 }
 
 #[inline(never)]
-fn perform<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts) -> Result<(), D::Error> {
+fn perform<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts, m: &Meter) -> Result<(), D::Error> {
     let view = opts.view().options();
-    let y0 = (Y_TOP + Y_BOTTOM - ROW_PERFORM * view.len() as i32) / 2;
+    let y0 = Y_TOP + 4;
     for (i, opt) in view.iter().enumerate() {
         let y = y0 + i as i32 * ROW_PERFORM;
         let mid = y + ROW_PERFORM / 2;
@@ -223,12 +225,29 @@ fn perform<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts) -> Result<()
         let label = if opt.name() == "body" { "BASS + SAT" } else { &upper(opt.name()) };
         p.text(label, X_LABEL + 40, mid, if sel { I_SEL } else if on { I_BRIGHT } else { I_TEXT - 2 },
                Alignment::Right)?;
-        p.light(-20, mid, 120, 36, on)?;
+        p.light(-20, mid, 120, 32, on)?;
         p.text(if on { "ON" } else { "OFF" }, X_VALUE + 4, mid, if on { I_SEL } else { I_TEXT },
                Alignment::Left)?;
         if sel {
             p.select(y, ROW_PERFORM, false)?;
         }
+    }
+    // while FX-octave keys are held: note and the effect it brings in
+    let fx = Effects::of(opts);
+    let mut y = y0 + view.len() as i32 * ROW_PERFORM + 24;
+    for (n, k) in (0..12).filter(|&k| m.keys >> k & 1 != 0).enumerate() {
+        if n as i32 == KEY_LINES {
+            p.text("...", 0, y, I_TEXT, Alignment::Center)?;
+            break;
+        }
+        let mut s: heapless::String<40> = heapless::String::new();
+        let i = match key_action(k) {
+            Some((what, f)) if fx.on(f) => { write!(s, "{}  {}", key_name(k, opts), what).ok(); I_SEL }
+            Some((what, _)) => { write!(s, "{}  {}: switched off", key_name(k, opts), what).ok(); I_TEXT - 2 }
+            None => { write!(s, "{}  no effect", key_name(k, opts)).ok(); I_TEXT - 2 }
+        };
+        p.text(&s, 0, y, i, Alignment::Center)?;
+        y += 26;
     }
     Ok(())
 }

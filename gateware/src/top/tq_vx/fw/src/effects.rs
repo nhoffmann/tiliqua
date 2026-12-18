@@ -26,6 +26,36 @@ const KEYS_DRIVE: i32 = 1 << 4 | 1 << 5;
 const KEYS_VOCODER: i32 = 1 << 6 | 1 << 7;
 const KEYS_DELAY: i32 = 1;
 
+/// Effect a PERFORM switch stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fx { Gate, Comp, Drive, Vocoder, Delay, Body }
+
+/// Performance-octave key (note % 12) -> what it does while held, and the
+/// effect it belongs to (`perf.py`, top.py help). Free keys: `None`.
+pub fn key_action(k: usize) -> Option<(&'static str, Fx)> {
+    match k {
+        0 => Some(("delay freeze", Fx::Delay)),
+        4 => Some(("drive boost", Fx::Drive)),
+        5 => Some(("bitcrush", Fx::Drive)),
+        6 => Some(("vocoder freeze", Fx::Vocoder)),
+        7 => Some(("vocoder only", Fx::Vocoder)),
+        11 => Some(("gate chop", Fx::Gate)),
+        _ => None,
+    }
+}
+
+const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+/// Name of key `k` of the performance octave: `C2`, `F#2` (octave numbers as
+/// on the MIDI page, `c2` = notes 36..47).
+pub fn key_name(k: usize, o: &Opts) -> heapless::String<6> {
+    let mut s = heapless::String::new();
+    let oct: &str = o.midi.fx_octave.value.into();
+    s.push_str(NOTE_NAMES[k % 12]).ok();
+    s.push_str(oct.trim_start_matches('c')).ok();
+    s
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Effects {
     pub gate: bool,
@@ -85,6 +115,13 @@ impl Effects {
         if self.delay { v } else { v.min(RING_OUT_MAX) }
     }
 
+    pub fn on(&self, fx: Fx) -> bool {
+        match fx {
+            Fx::Gate => self.gate, Fx::Comp => self.comp, Fx::Drive => self.drive,
+            Fx::Vocoder => self.vocoder, Fx::Delay => self.delay, Fx::Body => self.body,
+        }
+    }
+
     /// Performance keys that may act: not those of effects that are off.
     pub fn key_mask(&self) -> i32 {
         let off = |on: bool, keys: i32| if on { 0 } else { keys };
@@ -116,6 +153,8 @@ pub struct Meter {
     pub level: u16,
     pub peak: u16,
     pub open: bool,
+    /// held performance-octave keys (bit = note % 12), PERFORM page
+    pub keys: u16,
     pub age: u32,
 }
 

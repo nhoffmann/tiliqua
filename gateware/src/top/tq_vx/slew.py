@@ -20,9 +20,10 @@ class SharedSlew:
         self.nxt = Signal(signed(width + frac + 1), name="slew_nxt")
         m.d.comb += [
             self.diff.eq((self.tgt << frac) - self.cur),
-            self.nxt.eq(self.cur + Mux(self.diff > 0,
-                                       (self.diff + ((1 << shift) - 1)) >> shift,
-                                       self.diff >> shift)),
+            # ceil for diff > 0: floor + 1 when any shifted-out bit is set
+            # (one adder with a carry-in instead of a rounding adder)
+            self.nxt.eq(self.cur + (self.diff >> shift)
+                        + ((self.diff > 0) & (self.diff[:shift] != 0))),
         ]
 
     def add(self, name, target, init, shape):

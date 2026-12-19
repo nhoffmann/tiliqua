@@ -236,8 +236,10 @@ class DynamicsBank(wiring.Component):
         mk_diff = Signal(signed(13 + MK_FRAC + 2))
         m.d.comb += mk_diff.eq((makeup << MK_FRAC) - mk)
         mk_n = Signal(signed(13 + MK_FRAC))
-        m.d.comb += mk_n.eq(mk + Mux(mk_diff > 0, (mk_diff + ((1 << MK_SHIFT) - 1)) >> MK_SHIFT,
-                                     mk_diff >> MK_SHIFT))
+        # rounded away from zero: floor, + 1 (carry-in) when rising and any
+        # shifted-out bit is set
+        m.d.comb += mk_n.eq(mk + (mk_diff >> MK_SHIFT)
+                            + ((mk_diff > 0) & (mk_diff[:MK_SHIFT] != 0)))
         # makeup in the detection (``pre`` channels): the makeup slewed this
         # sample (mk_n; mk itself updates in GAIN). ``thr_r`` = threshold minus
         # that makeup, registered in LOGRD (timing: channel select -> makeup

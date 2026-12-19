@@ -244,12 +244,12 @@ class NoiseGate(wiring.Component):
                 m.d.sync += on_len.eq(pr >> 8)
                 m.next = "GAIN_D"
             with m.State("GAIN_D"):
-                m.d.sync += [diff_r.eq(diff), rising.eq(diff > 0),
+                # rising: ceil(d / 2**s) = ((d - 1) >> s) + 1
+                m.d.sync += [diff_r.eq(diff - (diff > 0)), rising.eq(diff > 0),
                              sh_g.eq(Mux(diff > 0, sh_up, sh_dn))]
                 m.next = "GAIN_S"
             with m.State("GAIN_S"):
-                m.d.sync += step.eq((diff_r + Mux(rising, (Const(1, unsigned(32)) << sh_g) - 1, 0))
-                                    >> sh_g)
+                m.d.sync += step.eq((diff_r >> sh_g) + rising)
                 m.next = "GAIN"
             with m.State("GAIN"):
                 acc_n = Signal.like(acc)

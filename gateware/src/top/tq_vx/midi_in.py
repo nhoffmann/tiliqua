@@ -78,7 +78,7 @@ class VxMidi(wiring.Component):
         is_off = kind == Status.Kind.NOTE_OFF
         note = Mux(is_on, msg.midi_payload.note_on.note, msg.midi_payload.note_off.note)
         lo = Signal(unsigned(8))
-        m.d.comb += lo.eq(self.fx_octave * 12)
+        m.d.comb += lo.eq((self.fx_octave << 3) + (self.fx_octave << 2))   # x 12 without a multiplier
         rel = Signal(signed(9))
         m.d.comb += rel.eq(note - lo)
         in_fx = Signal()
@@ -102,22 +102,35 @@ class VxMidi(wiring.Component):
         stack = Signal(range(self.n))
         m.d.comb += stack.eq(Mux(self.stack >= self.n, self.n - 1, self.stack))
         m.d.comb += trk.n_voices.eq(Array(Const(p, range(self.n + 1)) for p in poly(self.n))[stack])
-        offs = [Const(0, signed(3))] + [self.octs[3 * i:3 * i + 3].as_signed() for i in range(self.n - 1)]
+        # semitone offset per slot, once (x 12 = x 8 + x 4: no multiplier)
+        semis = [Const(0, signed(7))]
+        for i in range(self.n - 1):
+            o = self.octs[3 * i:3 * i + 3].as_signed()
+            s_i = Signal(signed(7), name=f"st_semi{i + 1}")
+            m.d.comb += s_i.eq((o << 3) + (o << 2))
+            semis.append(s_i)
         for v in range(self.n):
             m.d.comb += trk.voice_active[v].eq(trk.o[v].gate)
-            note = Signal(unsigned(7), name=f"st_note{v}")
-            gate = Signal(name=f"st_gate{v}")
+            # per voice: pick the source note and the slot's offset, then one adder
+            src_note = Signal(unsigned(7), name=f"st_src{v}")
+            src_gate = Signal(name=f"st_sgate{v}")
+            semi = Signal(signed(7), name=f"st_off{v}")
             with m.Switch(stack):
                 for k in range(self.n):
                     src, slot = divmod(v, k + 1)
                     with m.Case(k):
-                        if src >= poly(self.n)[k]:
-                            m.d.comb += [note.eq(trk.o[0].note), gate.eq(0)]
-                            continue
-                        sh = Signal(signed(9), name=f"st_sh{v}_{k}")
-                        m.d.comb += sh.eq(trk.o[src].note + offs[slot] * 12)
-                        m.d.comb += [note.eq(Mux(sh < 0, 0, Mux(sh > 127, 127, sh))),
-                                     gate.eq(trk.o[src].gate & (sh >= 0) & (sh <= 127))]
+                        if src < poly(self.n)[k]:
+                            m.d.comb += [src_note.eq(trk.o[src].note),
+                                         src_gate.eq(trk.o[src].gate),
+                                         semi.eq(semis[slot])]
+                        else:       # unused voice: silent, parked on note 0's pitch
+                            m.d.comb += src_note.eq(trk.o[0].note)
+            sh = Signal(signed(9), name=f"st_sh{v}")
+            note = Signal(unsigned(7), name=f"st_note{v}")
+            gate = Signal(name=f"st_gate{v}")
+            m.d.comb += [sh.eq(src_note + semi),
+                         note.eq(Mux(sh < 0, 0, Mux(sh > 127, 127, sh))),
+                         gate.eq(src_gate & (sh >= 0) & (sh <= 127))]
             # registered: the carrier reads notes / gates once per sample
             m.d.sync += [self.notes[v].eq(note), self.gates[v].eq(gate)]
         # bend: (-1 .. 1, Q15) x range x 1024

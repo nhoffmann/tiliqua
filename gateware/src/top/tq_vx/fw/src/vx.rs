@@ -38,7 +38,7 @@ impl Vx {
 
     /// Latched performance-octave keys (bit = note % 12; also in `gate_status`).
     pub fn fx_latch(&mut self) -> u16 {
-        self.registers.fx_latch().read().keys().bits()
+        self.registers.fx_latch().read().value().bits()
     }
 
     /// None = all channels, Some(1..16) = one channel.

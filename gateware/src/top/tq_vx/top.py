@@ -122,7 +122,7 @@ class VxPeripheral(wiring.Component):
 
     class FxLatch(csr.Register, access="r"):
         """Latched performance-octave keys (bit = note % 12; also in ``fx_keys``)."""
-        keys: csr.Field(csr.action.R, unsigned(12))
+        value: csr.Field(csr.action.R, unsigned(12))
 
     def __init__(self, core=None):
         self.core = core
@@ -162,7 +162,7 @@ class VxPeripheral(wiring.Component):
                      g_keys.eq(self.core.fx_keys)]
         g_latch = Signal(12)
         m.d.sync += g_latch.eq(self.core.midi.fx_latch)
-        m.d.comb += self._fx_latch.f.keys.r_data.eq(g_latch)
+        m.d.comb += self._fx_latch.f.value.r_data.eq(g_latch)
         m.d.comb += [self._gate_status.f.env.r_data.eq(g_env),
                      self._gate_status.f.is_open.r_data.eq(g_open),
                      self._gate_status.f.fx_keys.r_data.eq(g_keys)]

@@ -22,23 +22,68 @@ pub const DRY_FALLBACK: u16 = 100;
 pub const RING_OUT_MAX: u16 = 90;
 
 /// Performance-octave keys (bit = note % 12) per effect, see `perf.py`.
-const KEYS_VOCODER: i32 = 1 << 6 | 1 << 7;
-const KEYS_DELAY: i32 = 1;
+/// E F G# A act on the carrier, heard only through the vocoder (and the bass
+/// that plays its notes): switched off with the vocoder.
+const KEYS_VOCODER: i32 = 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 9;
+const KEYS_DELAY: i32 = 1 << 0 | 1 << 1 | 1 << 2 | 1 << 3;
 
 /// Effect a PERFORM switch stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fx { Gate, Comp, Vocoder, Delay, Body }
 
-/// Performance-octave key (note % 12) -> what it does while held, and the
-/// effect it belongs to (`perf.py`, top.py help). Free keys: `None`.
+/// Performance-octave key (note % 12) -> what it does while it acts (held or
+/// latched), and the effect it belongs to (`perf.py`, top.py help). Fixed
+/// layout (user, 2026-12-19). Free keys: `None`.
 pub fn key_action(k: usize) -> Option<(&'static str, Fx)> {
     match k {
         0 => Some(("delay freeze", Fx::Delay)),
+        1 => Some(("delay throw", Fx::Delay)),
+        2 => Some(("delay runaway", Fx::Delay)),
+        3 => Some(("delay time / 2", Fx::Delay)),
+        4 => Some(("add octave above", Fx::Vocoder)),
+        5 => Some(("add octave below", Fx::Vocoder)),
         6 => Some(("vocoder freeze", Fx::Vocoder)),
         7 => Some(("vocoder only", Fx::Vocoder)),
+        8 => Some(("chord hold", Fx::Vocoder)),
+        9 => Some(("carrier octave down", Fx::Vocoder)),
         11 => Some(("gate chop", Fx::Gate)),
         _ => None,
     }
+}
+
+/// Short names for the key strip at the bottom of every page.
+const KEY_SHORT: [&str; 12] = ["freeze", "throw", "runaway", "time/2", "add oct up", "add oct down",
+                               "voc frz", "voc only", "hold", "oct drop", "", "chop"];
+
+/// The key strip: acting keys whose effect is on, latched ones in brackets,
+/// e.g. `throw  [hold]  chop`; cut with `..` beyond `max` characters. Empty
+/// when no key acts.
+pub fn key_strip(keys: u16, latched: u16, o: &Opts, max: usize) -> heapless::String<48> {
+    let fx = Effects::of(o);
+    let mut s: heapless::String<48> = heapless::String::new();
+    for k in 0..12 {
+        if keys >> k & 1 == 0 {
+            continue;
+        }
+        let Some((_, f)) = key_action(k) else { continue };
+        if !fx.on(f) {
+            continue;
+        }
+        let name = KEY_SHORT[k];
+        let l = latched >> k & 1 != 0;
+        let need = name.len() + if l { 2 } else { 0 } + if s.is_empty() { 0 } else { 2 };
+        if s.len() + need > max.min(46) {
+            s.push_str(" ..").ok();
+            break;
+        }
+        if !s.is_empty() {
+            s.push_str("  ").ok();
+        }
+        if l { s.push('[').ok(); }
+        s.push_str(name).ok();
+        if l { s.push(']').ok(); }
+    }
+    s
 }
 
 const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
@@ -156,8 +201,10 @@ pub struct Meter {
     pub level: u16,
     pub peak: u16,
     pub open: bool,
-    /// held performance-octave keys (bit = note % 12), PERFORM page
+    /// active performance-octave keys, held or latched (bit = note % 12)
     pub keys: u16,
+    /// the latched ones among them
+    pub latched: u16,
     pub age: u32,
 }
 

@@ -33,7 +33,7 @@ DELAY (OUT, MIDI, CC-MAP, MISC are global). Program change loads them: bank sele
         Page     Parameters
         ────     ──────────
         PERFORM  effects on / off (one press): gate comp vocoder
-                 delay body (bass + saturation); shows held FX keys
+                 delay body (bass + saturation); lists active FX keys
         PRESET   bank (A B F) patch (1-8), status, write (press twice), init
         GATE     threshold hold attack release range, chop (ms duty edge),
                  cv-ramp (out2 rise / fall, 0 = jump)
@@ -46,21 +46,26 @@ DELAY (OUT, MIDI, CC-MAP, MISC are global). Program change loads them: bank sele
         VOCODER  level attack release shift rotate freeze, freeze-bands
                  mute-bands (lows mids highs halves odd even ...)
         MIX      dry vocoder bass bass-follow saturate push
-        DELAY    time feedback (to 200%: runaway) level freeze,
+        DELAY    time feedback (to 200%: runaway) level freeze, send
+                 (always / throw: only while key C# acts),
                  in1 (menu/cv/clock/midi) cv-min cv-max ratio
         OUT      level, limiter ceiling / release
         MIDI     channel fx-octave bend-range
         CC-MAP   cc1 to1 .. cc8 to8 (CC number, target option)
         MISC     cc-highlight serial-debug theme save-opts wipe-opts
 
-Performance keys (MIDI page fx-octave, default C2..B2), active while held;
-1/16 etc. follow MIDI clock (else GATE chop-ms = 1/16):
+Performance keys (MIDI page fx-octave, default C2..B2): hold = active
+while held, tap = latch on (tap again = off). Shown at the bottom of every
+page. 1/16 follows MIDI clock (else GATE chop-ms = 1/16):
 
     .. code-block:: text
 
-        C   delay freeze          G   vocoder only (dry off)
-        F#  vocoder freeze        B   gate chop 1/16
-        C# D D# E F G# A A#  (free)
+        C   delay freeze          F#  vocoder freeze
+        C#  delay throw (send)    G   vocoder only (dry off)
+        D   delay runaway (110%)  G#  chord hold
+        D#  delay time / 2        A   carrier octave down
+        E   add octave above      A#  (free)
+        F   add octave below      B   gate chop 1/16
 
 """
 
@@ -115,6 +120,10 @@ class VxPeripheral(wiring.Component):
         is_open: csr.Field(csr.action.R, unsigned(1))
         fx_keys: csr.Field(csr.action.R, unsigned(12))
 
+    class FxLatch(csr.Register, access="r"):
+        """Latched performance-octave keys (bit = note % 12; also in ``fx_keys``)."""
+        keys: csr.Field(csr.action.R, unsigned(12))
+
     def __init__(self, core=None):
         self.core = core
         # 8-bit address space: room for the FX parameter registers to come
@@ -124,6 +133,7 @@ class VxPeripheral(wiring.Component):
         self._midi_read     = regs.add("midi_read",      self.MidiRead(),          offset=0x08)
         self._midi_ch_filt  = regs.add("midi_ch_filter", self.MidiChannelFilter(), offset=0x18)
         self._gate_status   = regs.add("gate_status",    self.GateStatus(),        offset=0x1C)
+        self._fx_latch      = regs.add("fx_latch",       self.FxLatch(),           offset=0x20)
         self._bridge = csr.Bridge(regs.as_memory_map())
         super().__init__({
             "bus": In(csr.Signature(addr_width=regs.addr_width, data_width=regs.data_width)),
@@ -150,6 +160,9 @@ class VxPeripheral(wiring.Component):
         g_keys = Signal(12)
         m.d.sync += [g_env.eq(self.core.gate.env), g_open.eq(self.core.gate.is_open),
                      g_keys.eq(self.core.fx_keys)]
+        g_latch = Signal(12)
+        m.d.sync += g_latch.eq(self.core.midi.fx_latch)
+        m.d.comb += self._fx_latch.f.keys.r_data.eq(g_latch)
         m.d.comb += [self._gate_status.f.env.r_data.eq(g_env),
                      self._gate_status.f.is_open.r_data.eq(g_open),
                      self._gate_status.f.fx_keys.r_data.eq(g_keys)]

@@ -8,6 +8,12 @@ tracker, pitch bend.
   bit ``note % 12`` of ``fx_keys`` (held keys) and do not reach the tracker.
   ``fx_octave`` >= 11 disables the split. CC 123 (all notes off) also clears
   ``fx_keys``.
+- **Latch (2026-12-19, PLAN.md "Performance octave rethink"):** a tap (key
+  released within ``TAP_MS``, ~250 ms) latches the key: it stays on after the
+  release. The next press of a latched key unlatches it (the key still acts
+  while held, as a momentary press). Holding a key longer acts momentarily, as
+  before. ``fx_keys`` = held | latched, ``fx_latch`` = latched. CC 123 clears
+  both.
 - **Everything else** goes to the voice tracker (copy of TQ-106's, 6 voices):
   ``notes`` / ``gates`` per carrier voice.
 - **Octave stacking (2026-12-19, PLAN.md "Rework"):** each played note also
@@ -31,6 +37,10 @@ from top.tq_vx.carrier import N_VOICES
 from top.tq_vx.tracker import JunoVoiceTracker
 
 FX_OCTAVE_OFF = 15
+# latch: a key released within TAP_TICKS x 2^TAP_SHIFT clocks (60 MHz: 14 x
+# 17.5 ms = 245 ms) latches
+TAP_SHIFT = 20
+TAP_TICKS = 14
 
 
 def poly(n=N_VOICES):
@@ -59,11 +69,14 @@ class VxMidi(wiring.Component):
     stack: In(unsigned(3), init=0)              # extra octaves per note (0 .. 5)
     octs: In(unsigned(15), init=0)              # their offsets, 5 x signed 3 bits
     bend_range: In(unsigned(5), init=2)         # semitones
-    fx_keys: Out(unsigned(12))
+    fx_keys: Out(unsigned(12))                  # held or latched
+    fx_latch: Out(unsigned(12))                 # latched (display)
     bend: Out(signed(16))                       # 1/1024 semitones
 
-    def __init__(self, n=N_VOICES):
+    def __init__(self, n=N_VOICES, tap_shift=TAP_SHIFT, tap_ticks=TAP_TICKS):
         self.n = n
+        self.tap_shift, self.tap_ticks = tap_shift, tap_ticks     # tests: shorter
+        self.hold = Signal(name="midi_hold")    # chord hold (key G#), not a parameter
         self.notes = [Signal(unsigned(7), init=60, name=f"trk_note{v}") for v in range(n)]
         self.gates = [Signal(name=f"trk_gate{v}") for v in range(n)]
         super().__init__()
@@ -71,6 +84,7 @@ class VxMidi(wiring.Component):
     def elaborate(self, platform):
         m = Module()
         m.submodules.tracker = trk = JunoVoiceTracker(max_voices=self.n)
+        m.d.comb += trk.hold.eq(self.hold)
 
         msg = self.i.payload
         kind = msg.status.kind
@@ -91,12 +105,31 @@ class VxMidi(wiring.Component):
             trk.i.valid.eq(self.i.valid & ~in_fx),
             self.i.ready.eq(Mux(in_fx, 1, trk.i.ready)),
         ]
-        with m.If(self.i.valid & in_fx):
-            press = is_on & (msg.midi_payload.note_on.velocity != 0)
-            m.d.sync += self.fx_keys.bit_select(key, 1).eq(press)
+        held = Signal(12)
+        latch = Signal(12)
+        unlatch = Signal(12)          # this press unlatched the key: its release doesn't latch
+        m.d.comb += [self.fx_keys.eq(held | latch), self.fx_latch.eq(latch)]
+        pre = Signal(self.tap_shift)
+        strobe = Signal()
+        m.d.sync += pre.eq(pre + 1)
+        m.d.comb += strobe.eq(pre == (1 << self.tap_shift) - 1)
+        press = is_on & (msg.midi_payload.note_on.velocity != 0)
+        for k in range(12):
+            cnt = Signal(range(self.tap_ticks + 1), name=f"tap{k}")
+            with m.If(strobe & held[k] & (cnt != self.tap_ticks)):
+                m.d.sync += cnt.eq(cnt + 1)
+            with m.If(self.i.valid & in_fx & (key == k)):
+                with m.If(press):
+                    m.d.sync += [held[k].eq(1), cnt.eq(0)]
+                    with m.If(latch[k]):
+                        m.d.sync += [latch[k].eq(0), unlatch[k].eq(1)]
+                with m.Elif(held[k]):
+                    m.d.sync += [held[k].eq(0), unlatch[k].eq(0)]
+                    with m.If(~unlatch[k] & (cnt != self.tap_ticks)):
+                        m.d.sync += latch[k].eq(1)
         with m.If(self.i.valid & self.i.ready & (kind == Status.Kind.CONTROL_CHANGE)
                   & (msg.midi_payload.control_change.controller_number == 123)):
-            m.d.sync += self.fx_keys.eq(0)
+            m.d.sync += [held.eq(0), latch.eq(0), unlatch.eq(0)]
 
         # octave stacking: tracker voice limit, then fan-out to the carrier voices
         stack = Signal(range(self.n))

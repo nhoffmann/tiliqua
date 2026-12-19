@@ -172,6 +172,16 @@ pub enum CarrierSource {
 }
 
 /// in1 -> delay time (gateware `dtime.py` modes).
+/// DELAY `send`: the voice always goes into the delay, or only while
+/// performance key C# (throw) acts.
+#[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
+#[strum(serialize_all = "kebab-case")]
+pub enum DelaySend {
+    #[default]
+    Always,
+    Throw,
+}
+
 #[repr(u8)]
 #[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
 #[strum(serialize_all = "kebab-case")]
@@ -574,6 +584,8 @@ pub struct DelayOpts {
     pub level: IntOption<PercentParams>,
     #[option]
     pub freeze: EnumOption<OnOff>,
+    #[option]
+    pub send: EnumOption<DelaySend>,
     /// in1: menu time, CV (cv-min .. cv-max over 0..8 V), gate clock or MIDI
     /// clock (period x ratio)
     #[option]

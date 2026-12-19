@@ -170,7 +170,10 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
         let (env, open, keys) = app.vx.gate_status();
         app.meter.update(env, open, TICK_PERIOD_MS);
         app.meter.keys = keys;
-        if tiliqua_fw::effects::voice_present(env, app.ui.opts.gate.threshold.value) {
+        app.meter.latched = app.vx.fx_latch();
+        // a voice above the gate, or an acting performance key, keeps the menu on
+        // (the key strip at the bottom of every page)
+        if keys != 0 || tiliqua_fw::effects::voice_present(env, app.ui.opts.gate.threshold.value) {
             app.played_ms = app.uptime_ms;
         }
 

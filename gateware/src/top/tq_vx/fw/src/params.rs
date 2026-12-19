@@ -187,7 +187,9 @@ impl ParamWriter {
         let e = &o.delay;
         let v = e.time.value as u32;
         self.put(vx, P_DLY_TIME, v as i32, || ms_samples(v).clamp(1, (1 << 20) - 1));
-        self.put(vx, P_DLY_SEND, fx.delay as i32, || fx.delay as i32);
+        // throw: no input unless key C# acts (gateware)
+        let v = (fx.delay && e.send.value == DelaySend::Always) as i32;
+        self.put(vx, P_DLY_SEND, v, || v);
         let v = fx.feedback(o);
         self.put(vx, P_DLY_FEEDBACK, v as i32, || pct(v, 32768).min(65535));
         let v = e.level.value;

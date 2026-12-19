@@ -127,7 +127,7 @@ fn record_covers_every_sound_option() {
     want.sort();
     got.sort();
     assert_eq!(got, want, "sound_layout! must list every option of the sound pages");
-    assert_eq!(got.len(), 59);
+    assert_eq!(got.len(), 60);
     // largest possible record (every value at its widest) still well inside BLOB_MAX
     assert!(record(&o).len() < BLOB_MAX * 2 / 3, "record {} B", record(&o).len());
 }

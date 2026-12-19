@@ -41,7 +41,8 @@ from top.tq_vx.dtime import DelayTimeCtl
 from top.tq_vx.dynamics import COMP_DEFAULTS, LIMIT_DEFAULTS, PARAMS as DYN_PARAMS, DynamicsBank
 from top.tq_vx.gate import NoiseGate
 from top.tq_vx.midi_in import VxMidi
-from top.tq_vx.perf import PerfClock, apply_overrides, overridden_params, sync_lengths
+from top.tq_vx.perf import (KEY_HOLD, KEY_OCT_DOWN, KEY_OCT_UP, KEY_TIME_HALF, PerfClock,
+                            apply_overrides, overridden_params, stack_keys, sync_lengths)
 from top.tq_vx.vocoder import Vocoder
 
 DELAY_BASE = 0x800000           # PSRAM byte offsets (upper 8 MiB, as the stock sampler)
@@ -151,8 +152,13 @@ class VxCore(wiring.Component):
         wiring.connect(m, wiring.flipped(self.i_rt), pclk.rt)
         m.d.comb += pclk.tick.eq(self.i.valid & self.i.ready)
         lengths = sync_lengths(m, pclk.period, pclk.valid, regs["gate_chop_period"])
-        eff = apply_overrides(m, self.fx_keys & self.perf_mask,
-                              {p: regs[p] for p in overridden_params()}, lengths)
+        keys = Signal(12, name="perf_keys")
+        m.d.comb += keys.eq(self.fx_keys & self.perf_mask)
+        eff = apply_overrides(m, keys, {p: regs[p] for p in overridden_params()}, lengths)
+        # E / F: one more octave in the stack; G#: chord hold
+        eff["midi_stack"], eff["midi_octs"] = stack_keys(
+            m, keys[KEY_OCT_UP], keys[KEY_OCT_DOWN], regs["midi_stack"], regs["midi_octs"])
+        m.d.comb += self.midi.hold.eq(keys[KEY_HOLD])
 
         # delay time from in1 (CV / gate clock / MIDI clock), else the menu time
         dt = self.dtime
@@ -164,7 +170,10 @@ class VxCore(wiring.Component):
         ]
         dly_t = Signal.like(regs["dly_time"], name="eff_dly_time")
         # registered (timing: MIDI clock follower -> dtime -> delay address was a critical path)
-        m.d.sync += dly_t.eq(Mux(dt.valid, dt.time, regs["dly_time"]))
+        # D#: half the time (after the in1 time)
+        t_in = Signal.like(regs["dly_time"], name="dly_t_in")
+        m.d.comb += t_in.eq(Mux(dt.valid, dt.time, regs["dly_time"]))
+        m.d.sync += dly_t.eq(Mux(keys[KEY_TIME_HALF], t_in >> 1, t_in))
         eff["dly_time"] = dly_t
         for name, port in table:
             m.d.comb += port.eq(eff.get(name, regs[name]))

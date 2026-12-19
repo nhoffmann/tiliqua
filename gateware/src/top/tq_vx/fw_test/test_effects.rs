@@ -60,7 +60,7 @@ fn delay_off_always_rings_out() {
     assert_eq!(Effects::of(&o).feedback(&o), 200);
     o.perform.delay.value = false;
     assert!(Effects::of(&o).feedback(&o) < 100);
-    assert_eq!(Effects::of(&o).key_mask(), 0xFFE);
+    assert_eq!(Effects::of(&o).key_mask(), 0xFF0, "C C# D D#");
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn switches_are_part_of_a_preset_and_old_presets_load_with_all_on() {
         }
         pos = end;
     }
-    assert_eq!(old[1], 52);
+    assert_eq!(old[1], 53);
     assert!(preset::decode(&mut d, &old));
     assert!(d.perform.comp.value && d.perform.delay.value, "all on");
     assert_eq!(d.mix.push.value, 24, "the sound itself is there");
@@ -150,6 +150,30 @@ fn key_names_and_actions() {
             assert_eq!(Effects::of(&off).key_mask() >> k & 1, 0, "key {k}");
         }
     }
+}
+
+#[test]
+fn fixed_key_layout() {
+    let names: Vec<_> = (0..12).map(|k| key_action(k).map(|(n, _)| n)).collect();
+    assert_eq!(names, [Some("delay freeze"), Some("delay throw"), Some("delay runaway"),
+                       Some("delay time / 2"), Some("add octave above"), Some("add octave below"),
+                       Some("vocoder freeze"), Some("vocoder only"), Some("chord hold"),
+                       Some("carrier octave down"), None, Some("gate chop")]);
+    let mut o = Opts::default();
+    o.perform.vocoder.value = false;
+    assert_eq!(Effects::of(&o).key_mask(), 0xFFF & !0x3F0, "E .. A act on the carrier");
+}
+
+#[test]
+fn key_strip_on_every_page() {
+    let mut o = Opts::default();
+    assert_eq!(key_strip(0, 0, &o, 44).as_str(), "");
+    assert_eq!(key_strip(1 << 1 | 1 << 8 | 1 << 11, 1 << 8, &o, 44).as_str(), "throw  [hold]  chop");
+    assert_eq!(key_strip(1 << 10, 0, &o, 44).as_str(), "", "free key");
+    o.perform.delay.value = false;
+    assert_eq!(key_strip(1 << 0 | 1 << 11, 0, &o, 44).as_str(), "chop", "delay switched off");
+    let all = key_strip(0xFFF, 0xFFF, &Opts::default(), 44);
+    assert!(all.len() <= 44 && all.ends_with(".."), "{}", all);
 }
 
 #[test]

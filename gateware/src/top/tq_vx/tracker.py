@@ -64,7 +64,9 @@ class JunoVoiceTracker(wiring.Component):
 
     Sustain pedal (CC64) is supported: while held, NOTE_OFF events mark voices as
     sustained instead of clearing their gates. When the pedal is released, all
-    sustained voices have their gates cleared.
+    sustained voices have their gates cleared. ``hold`` (performance key G#,
+    2026-12-19) acts as a second pedal: sustain = pedal | hold, and the
+    sustained voices are released when both are up.
     """
 
     # gate low time for a stolen voice: > 1 audio sample at 60 MHz (the ADSR looks
@@ -80,6 +82,7 @@ class JunoVoiceTracker(wiring.Component):
             "voice_active": In(data.ArrayLayout(unsigned(1), max_voices)),
             "unison": In(1),
             "n_voices": In(range(max_voices + 1), init=max_voices),
+            "hold": In(1),
             # last voice a NOTE_ON was committed to (CV outputs, Phase 5.3)
             "last_voice": Out(range(max_voices)),
             "o": Out(JunoVoiceState).array(max_voices),
@@ -121,6 +124,23 @@ class JunoVoiceTracker(wiring.Component):
         # last voice index in use (voice limit; at least voice 0)
         last = Signal(range(self.max_voices))
         m.d.comb += last.eq(Mux(self.n_voices == 0, 0, self.n_voices - 1))
+
+        # sustain = pedal | hold key; both up -> release the sustained voices
+        # (before the FSM: a note committed in the same clock wins)
+        sustain = Signal()
+        sustain_d = Signal()
+        m.d.comb += sustain.eq(sustain_held | self.hold)
+        m.d.sync += sustain_d.eq(sustain)
+        with m.If(sustain_d & ~sustain):
+            for n in range(self.max_voices):
+                with m.If(sustain_mask.bit_select(n, 1)):
+                    m.d.sync += [
+                        voice_mask.bit_select(n, 1).eq(0),
+                        sustain_mask.bit_select(n, 1).eq(0),
+                        self.o[n].gate.eq(0),
+                    ]
+                    if self.zero_velocity_gate:
+                        m.d.sync += self.o[n].velocity.eq(0)
 
         # FSM to process incoming MIDI messages one at a time and update
         # internal memories based on these messagse.
@@ -230,7 +250,7 @@ class JunoVoiceTracker(wiring.Component):
                 # cull any voice that matches the MIDI payload note #
                 for n in range(self.max_voices):
                     with m.If(self.o[n].note == msg.midi_payload.note_off.note):
-                        with m.If(sustain_held):
+                        with m.If(sustain):
                             # pedal held: keep gate, mark for deferred release
                             m.d.sync += sustain_mask.bit_select(n, 1).eq(1)
                         with m.Else():
@@ -256,17 +276,8 @@ class JunoVoiceTracker(wiring.Component):
                     with m.If(msg.midi_payload.control_change.data >= 64):
                         m.d.sync += sustain_held.eq(1)
                     with m.Else():
+                        # release: when the hold key is up too (above)
                         m.d.sync += sustain_held.eq(0)
-                        # release all sustained voices
-                        for n in range(self.max_voices):
-                            with m.If(sustain_mask.bit_select(n, 1)):
-                                m.d.sync += [
-                                    voice_mask.bit_select(n, 1).eq(0),
-                                    sustain_mask.bit_select(n, 1).eq(0),
-                                    self.o[n].gate.eq(0),
-                                ]
-                                if self.zero_velocity_gate:
-                                    m.d.sync += self.o[n].velocity.eq(0)
                 with m.If(msg.midi_payload.control_change.controller_number == 123):
                     # all stop
                     for n in range(self.max_voices):

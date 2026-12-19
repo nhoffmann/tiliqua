@@ -90,7 +90,7 @@ class KeyMaskTests(unittest.TestCase):
     def test_masked_keys_do_not_act(self):
         """Key G (vocoder full wet: dry level 0) works, unless perf_mask blocks it."""
         dut = VxCore()
-        dut.midi.fx_keys = dut.fx_keys = keys = Signal(12)
+        dut.fx_keys = keys = Signal(12)      # instead of the MIDI block's
         got = {}
 
         async def tb(ctx):
@@ -117,6 +117,32 @@ class KeyMaskTests(unittest.TestCase):
         self.assertEqual(got["masked"], got["free"])
         self.assertEqual(got["free"][0], 16384)
         self.assertEqual(got["other"], (16384, 1))
+
+    def test_new_keys_reach_the_blocks(self):
+        """C# D D# E F G# A (2026-12-19): send, feedback, time / 2, stack, hold, transpose."""
+        dut = VxCore(overrides={"dly_send": 0, "dly_feedback": 13107, "dly_time": 24000,
+                                "midi_stack": 1, "midi_octs": 0o3, "car_transpose": 2})
+        dut.fx_keys = keys = Signal(12)
+        got = {}
+
+        def read(ctx):
+            return (ctx.get(dut.delay.send), ctx.get(dut.delay.feedback), ctx.get(dut.delay.time),
+                    ctx.get(dut.midi.stack), ctx.get(dut.midi.octs), ctx.get(dut.midi.hold),
+                    ctx.get(dut.carrier.transpose))
+
+        async def tb(ctx):
+            await ctx.tick().repeat(3)
+            got["none"] = read(ctx)
+            ctx.set(keys, 0b1100111110)
+            await ctx.tick().repeat(3)
+            got["all"] = read(ctx)
+
+        sim = Simulator(dut)
+        sim.add_clock(1 / 60e6)
+        sim.add_testbench(tb)
+        sim.run()
+        self.assertEqual(got["none"], (0, 13107, 24000, 1, 0o3, 0, 2))
+        self.assertEqual(got["all"], (1, 36045, 12000, 3, 0o713, 1, -10))
 
 
 if __name__ == "__main__":

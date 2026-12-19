@@ -2,7 +2,7 @@
 """
 TQ-VX audio core (phase 4, step 1): the phase 2 blocks as one chain.
 
-    in0 (mic) -> gate -> compressor -> drive -> vocoder (voice; out0 = vocoder + dry mix)
+    in0 (mic) -> gate -> compressor -> vocoder (voice; out0 = vocoder + dry mix)
     carrier (internal, or in2 with car_src) -> vocoder (carrier)
         -> delay -> body (bass channel + saturation, ``body.py``)
         -> limiter (makeup = master level) -> out3
@@ -15,7 +15,8 @@ pipelined (throughput = the slowest block, the vocoder at ~880 of 1250 clocks).
 Compressor and limiter are the two channels of one ``DynamicsBank``. The delay
 owns the PSRAM port (``bus``) at ``DELAY_BASE``. The stutter / reverse capture
 buffer (``capture.py``) was removed from the chain for FPGA space (2026-12-07,
-PLAN.md); the block and its tests stay.
+PLAN.md); the block and its tests stay. The drive (``drive.py``) was removed
+the same way on 2026-12-19 (user: focus on delay / reverb).
 
 Parameters: every block parameter is a register written over one parameter
 bus (``param``: 8-bit index + 24-bit value, sign-extended where signed),
@@ -36,7 +37,6 @@ from tiliqua.dsp import ASQ
 from top.tq_vx.body import Body
 from top.tq_vx.carrier import N_VOICES, Carrier
 from top.tq_vx.delay import DigitalDelay
-from top.tq_vx.drive import Drive
 from top.tq_vx.dtime import DelayTimeCtl
 from top.tq_vx.dynamics import COMP_DEFAULTS, LIMIT_DEFAULTS, PARAMS as DYN_PARAMS, DynamicsBank
 from top.tq_vx.gate import NoiseGate
@@ -73,7 +73,7 @@ class VxCore(wiring.Component):
     param: In(stream.Signature(ParamWrite))
     bus: Out(wishbone.Signature(addr_width=22, data_width=32, granularity=8, features={"bte", "cti"}))
 
-    TAPS = ("gate", "comp", "drive", "voc", "dly", "body", "gr0", "gr1")
+    TAPS = ("gate", "comp", "voc", "dly", "body", "gr0", "gr1")
 
     def __init__(self, overrides=None, debug_taps=None):
         """``overrides``: {param name: initial value} instead of the block
@@ -85,7 +85,6 @@ class VxCore(wiring.Component):
         assert len(self.debug_taps) <= 3 and all(t in self.TAPS for t in self.debug_taps)
         self.gate = NoiseGate()
         self.dyn = DynamicsBank([COMP_DEFAULTS, LIMIT_DEFAULTS])   # ch 0 compressor, ch 1 limiter
-        self.drive = Drive()
         self.carrier = Carrier()
         self.vocoder = Vocoder()
         self.delay = DigitalDelay(max_delay=DELAY_LEN, base=DELAY_BASE)
@@ -117,7 +116,6 @@ class VxCore(wiring.Component):
         block("midi", self.midi)
         block("gate", self.gate)
         block("comp", self.dyn, [f"{k}_0" for k in DYN_PARAMS], {f"{k}_0": k for k in DYN_PARAMS})
-        block("drive", self.drive)
         block("car", self.carrier)
         t.append(("car_src", self.car_src))
         block("voc", self.vocoder)
@@ -132,7 +130,7 @@ class VxCore(wiring.Component):
 
     def elaborate(self, platform):
         m = Module()
-        for name in ("midi", "dtime", "gate", "dyn", "drive", "carrier", "vocoder", "delay", "body"):
+        for name in ("midi", "dtime", "gate", "dyn", "carrier", "vocoder", "delay", "body"):
             m.submodules[name] = getattr(self, name)
 
         # parameter registers
@@ -174,7 +172,7 @@ class VxCore(wiring.Component):
         # PSRAM: the delay
         wiring.connect(m, self.delay.bus, wiring.flipped(self.bus))
 
-        g, dyn, d, car, v = self.gate, self.dyn, self.drive, self.carrier, self.vocoder
+        g, dyn, car, v = self.gate, self.dyn, self.carrier, self.vocoder
         dl, bd = self.delay, self.body
 
         # input frame: forks to the gate (in0) and the carrier tick; in2 kept
@@ -190,22 +188,21 @@ class VxCore(wiring.Component):
         with m.If(self.i.valid & self.i.ready):
             m.d.sync += in2.eq(self.i.payload[2].as_value().as_signed())
         wiring.connect(m, g.o, dyn.i_0)
-        wiring.connect(m, dyn.o_0, d.i)
         # compressed voice, held for the body's envelope (bass channel)
         voice_s = Signal(signed(16))
         with m.If(dyn.o_0.valid & dyn.o_0.ready):
             m.d.sync += voice_s.eq(dyn.o_0.payload.as_value().as_signed())
 
-        # drive output + carrier join into the vocoder; the carrier sample is
+        # compressed voice + carrier join into the vocoder; the carrier sample is
         # held for out0
         carrier_s = Signal(signed(16))
         car_sel = Signal(signed(16))
         m.d.comb += car_sel.eq(Mux(self.car_src, in2, car.o.payload.as_value().as_signed()))
         m.d.comb += [
-            v.i.valid.eq(d.o.valid & car.o.valid),
-            d.o.ready.eq(v.i.ready & car.o.valid),
-            car.o.ready.eq(v.i.ready & d.o.valid),
-            v.i.payload[0].eq(d.o.payload),
+            v.i.valid.eq(dyn.o_0.valid & car.o.valid),
+            dyn.o_0.ready.eq(v.i.ready & car.o.valid),
+            car.o.ready.eq(v.i.ready & dyn.o_0.valid),
+            v.i.payload[0].eq(dyn.o_0.payload),
             v.i.payload[1].as_value().eq(car_sel),
         ]
         with m.If(v.i.valid & v.i.ready):
@@ -230,7 +227,7 @@ class VxCore(wiring.Component):
 
         # debug taps
         taps = {}
-        for name, strm, lane in (("gate", g.o, None), ("comp", dyn.o_0, None), ("drive", d.o, None),
+        for name, strm, lane in (("gate", g.o, None), ("comp", dyn.o_0, None),
                                  ("voc", v.o, 0), ("dly", dl.o, 0), ("body", bd.o, 0)):
             if name in self.debug_taps:
                 r = Signal(signed(16), name=f"tap_{name}")
@@ -288,7 +285,7 @@ class ChainModel:
     ``car_src`` = 1 (carrier from in2)."""
 
     def __init__(self, params=None):
-        from top.tq_vx import body, delay, drive, dynamics, gate, vocoder
+        from top.tq_vx import body, delay, dynamics, gate, vocoder
         self.p = dict(params or {})
         assert self.p.get("car_src", 0) == 1, "ChainModel needs the external carrier (car_src = 1)"
 
@@ -298,7 +295,6 @@ class ChainModel:
 
         self.gate = gate.GateModel(**sub("gate"))
         self.comp = dynamics.DynamicsModel(dynamics.COMP_DEFAULTS, **sub("comp"))
-        self.drive = drive.DriveModel(**sub("drive"))
         self.voc = vocoder.VocoderModel()
         self.voc.p.update(sub("voc"))
         self.dly = delay.DelayModel(DELAY_LEN, **sub("dly"))
@@ -311,7 +307,6 @@ class ChainModel:
         y, _, _ = self.gate.step(x)
         y, _ = self.comp.step(y)
         voice, carrier = y, in2         # held in the core when the stage hands them on
-        y = self.drive.step(y)
         y, _, _ = self.voc.step(y, in2)
         y, _ = self.dly.step(y)
         y, _, _ = self.body.step(y, carrier, voice)

@@ -85,7 +85,6 @@ fn edited(seed: usize) -> Opts {
         o.gate.threshold.tick_up();
     }
     o.comp.ratio.tick_up();
-    o.drive.mode.tick_up();
     for _ in 0..=seed % 7 {
         o.carrier.transpose.tick_up();
     }
@@ -97,8 +96,8 @@ fn edited(seed: usize) -> Opts {
 }
 
 fn sound_pages_mut(o: &mut Opts) -> impl Iterator<Item = &mut dyn OptionTrait> {
-    [o.perform.options_mut(), o.gate.options_mut(), o.comp.options_mut(), o.drive.options_mut(),
-     o.carrier.options_mut(), o.vocoder.options_mut(), o.mix.options_mut(),
+    [o.perform.options_mut(), o.gate.options_mut(), o.comp.options_mut(),
+     o.carrier.options_mut(), o.octave.options_mut(), o.vocoder.options_mut(), o.mix.options_mut(),
      o.delay.options_mut()]
         .into_iter().flatten()
 }
@@ -128,7 +127,7 @@ fn record_covers_every_sound_option() {
     want.sort();
     got.sort();
     assert_eq!(got, want, "sound_layout! must list every option of the sound pages");
-    assert_eq!(got.len(), 63);
+    assert_eq!(got.len(), 59);
     // largest possible record (every value at its widest) still well inside BLOB_MAX
     assert!(record(&o).len() < BLOB_MAX * 2 / 3, "record {} B", record(&o).len());
 }
@@ -338,7 +337,6 @@ fn factory_f1_is_a_plain_vocoder_without_delay() {
     crate::factory::apply(&mut o, 0);
     assert_eq!(o.delay.level.value, 0);
     assert_eq!(o.mix.dry.value, 0);
-    assert_eq!(o.drive.gain.value, 0);
     // fuller (user, 2026-12-14): bass channel following the voice, light saturation, no dry
     assert_eq!(o.mix.bass.value, 50);
     assert_eq!(o.mix.bass_follow.value, 100);
@@ -592,11 +590,13 @@ fn cc_map_targets() {
     use crate::options::CcTarget;
     use strum::IntoEnumIterator;
     let o = Opts::default();
-    // every target but Off is an existing option, and no two targets share one
+    // every target but Off (and the drive's old slots, kept for the stored
+    // index) is an existing option, and no two targets share one
     let mut keys = Vec::new();
     for t in CcTarget::iter() {
         match o.cc_target(t) {
-            None => assert!(t == CcTarget::Off),
+            None => assert!(matches!(t, CcTarget::Off | CcTarget::Unused1 | CcTarget::Unused2
+                                        | CcTarget::Unused3)),
             Some(opt) => {
                 let k = opt.key().value();
                 assert!(o.all().any(|x| x.key().value() == k));
@@ -622,4 +622,22 @@ fn cc_map_not_in_presets() {
     for opt in o.cc_map.options() {
         assert!(!sound.contains(&opt.key().value()));
     }
+}
+
+#[test]
+fn octave_stack_registers() {
+    use crate::options::OctSlot;
+    let mut o = Opts::default();
+    assert_eq!(o.octave.stack(), (0, 0));
+    // off slots are skipped: the active ones are packed from bit 0, in slot order
+    o.octave.oct2.value = OctSlot::M1;
+    o.octave.oct4.value = OctSlot::P2;
+    assert_eq!(o.octave.stack(), (2, (-1 & 7) | 2 << 3));
+    o.octave.oct1.value = OctSlot::M3;
+    o.octave.oct3.value = OctSlot::P3;
+    o.octave.oct5.value = OctSlot::P1;
+    let (n, p) = o.octave.stack();
+    assert_eq!(n, 5);
+    let field = |i: i32| { let f = (p >> (3 * i)) & 7; if f & 4 != 0 { f - 8 } else { f } };
+    assert_eq!((0..5).map(field).collect::<Vec<_>>(), vec![-3, -1, 3, 2, 1]);
 }

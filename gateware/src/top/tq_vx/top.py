@@ -20,7 +20,7 @@ TQ-VX: live vocal chain.
            │out3│─► main mono audio out
            └────┘
 
-mic -> gate -> comp -> drive -> dry + vocoder -> delay -> out
+mic -> gate -> comp -> dry + vocoder -> delay -> out
 level -> limiter -> out3. MIDI (TRS): notes play the 6-voice carrier; the
 FX octave (MIDI page) is reserved for performance keys. CC-MAP page: 8
 slots CC number (0 = off) -> target, default CC 7 = out level.
@@ -32,16 +32,17 @@ DELAY (OUT, MIDI, CC-MAP, MISC are global). Program change loads them: bank sele
 
         Page     Parameters
         ────     ──────────
-        PERFORM  effects on / off (one press): gate comp drive vocoder
+        PERFORM  effects on / off (one press): gate comp vocoder
                  delay body (bass + saturation); shows held FX keys
         PRESET   bank (A B F) patch (1-8), status, write (press twice), init
         GATE     threshold hold attack release range, chop (ms duty edge),
                  cv-ramp (out2 rise / fall, 0 = jump)
         COMP     threshold ratio attack release makeup
-        DRIVE    mode gain bias mix trim auto-trim bits decimate
         CARRIER  transpose fine spread level auto-level (divide by the
                  sources' sum) even-level (same loudness in every
                  octave) saw pulse pw sub noise source
+        OCTAVE   oct1 .. oct5: extra octaves of every played note (off,
+                 -3 .. +3); 6 voices shared (1 on: 3 notes, 2: 2, 3+: 1)
         VOCODER  level attack release shift rotate freeze, freeze-bands
                  mute-bands (lows mids highs halves odd even ...)
         MIX      dry vocoder bass bass-follow saturate push
@@ -57,10 +58,9 @@ Performance keys (MIDI page fx-octave, default C2..B2), active while held;
 
     .. code-block:: text
 
-        C   delay freeze          F#  vocoder freeze
-        E   drive boost +48dB     G   vocoder only (dry off)
-        F   bitcrush              B   gate chop 1/16
-        C# D D# G# A A#  (free)
+        C   delay freeze          G   vocoder only (dry off)
+        F#  vocoder freeze        B   gate chop 1/16
+        C# D D# E F G# A A#  (free)
 
 """
 
@@ -210,7 +210,7 @@ class VxSoc(TiliquaSoc):
 
     # Stored in manifest and used by bootloader for brief summary of each bitstream.
     bitstream_help = BitstreamHelp(
-        brief="TQ-VX: live vocal chain (vocoder, drive, delay)",
+        brief="TQ-VX: live vocal chain (vocoder, delay)",
         io_left=['mic in', 'cv: delay time', 'ext carrier', 'cv', 'carrier', 'cv: vocal env', 'gate', 'out'],
         io_right=['navigate menu', '', 'video out', '', '', 'TRS MIDI in']
     )

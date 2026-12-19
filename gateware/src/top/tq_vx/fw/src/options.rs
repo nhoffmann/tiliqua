@@ -14,8 +14,8 @@ pub enum Page {
     Preset,
     Gate,
     Comp,
-    Drive,
     Carrier,
+    Octave,
     Vocoder,
     Mix,
     Delay,
@@ -112,19 +112,6 @@ pub enum PatchNum {
     #[strum(serialize = "8")] P8 = 7,
 }
 
-/// Drive shaper (gateware `drive.py` modes, same order).
-#[repr(u8)]
-#[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
-#[strum(serialize_all = "kebab-case")]
-pub enum DriveMode {
-    #[default]
-    Soft,
-    Hard,
-    Fold,
-    Crush,
-    Rect,
-}
-
 /// Compressor ratio steps (slope = 1 - 1/ratio).
 #[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
 #[strum(serialize_all = "kebab-case")]
@@ -148,6 +135,30 @@ impl Ratio {
             Self::R1 => 0, Self::R1_5 => 85, Self::R2 => 128, Self::R3 => 171,
             Self::R4 => 192, Self::R6 => 213, Self::R10 => 230, Self::R20 => 243,
             Self::Inf => 256,
+        }
+    }
+}
+
+/// Octave stacking slot (CARRIER `oct 1` .. `oct 5`): off, or an extra octave
+/// of every played note, -3 .. +3 (gateware `midi_in.py`).
+#[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
+pub enum OctSlot {
+    #[default]
+    #[strum(serialize = "off")] Off,
+    #[strum(serialize = "-3")] M3,
+    #[strum(serialize = "-2")] M2,
+    #[strum(serialize = "-1")] M1,
+    #[strum(serialize = "+1")] P1,
+    #[strum(serialize = "+2")] P2,
+    #[strum(serialize = "+3")] P3,
+}
+
+impl OctSlot {
+    pub fn octaves(self) -> Option<i32> {
+        match self {
+            OctSlot::Off => None,
+            OctSlot::M3 => Some(-3), OctSlot::M2 => Some(-2), OctSlot::M1 => Some(-1),
+            OctSlot::P1 => Some(1), OctSlot::P2 => Some(2), OctSlot::P3 => Some(3),
         }
     }
 }
@@ -249,9 +260,12 @@ pub enum CcTarget {
     MixVocoder,
     GateThreshold,
     CompThreshold,
-    DriveGain,
-    DriveBias,
-    DriveMix,
+    // the drive's three targets (drive removed 2026-12-19): kept as slots so
+    // stored CC-MAP settings keep their index (serialized by position); the
+    // reverb takes them over
+    #[strum(serialize = "(unused 1)")] Unused1,
+    #[strum(serialize = "(unused 2)")] Unused2,
+    #[strum(serialize = "(unused 3)")] Unused3,
     CarTranspose,
     CarFine,
     CarSpread,
@@ -328,12 +342,6 @@ int_params!(ReleaseMsParams<u16>  { step: 5, min: 5, max: 3000, format: IntForma
 int_params!(MakeupParams<u8>      { step: 1, min: 0, max: 24, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "dB" } });
 int_params!(CeilingParams<i16>    { step: 5, min: -120, max: 0, format: IntFormat::Scaled { divisor: 10, precision: 1, suffix: "dB" } });
 
-// Drive
-int_params!(DriveDbParams<u8>     { step: 1, min: 0, max: 48, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "dB" } });
-int_params!(BiasParams<i8>        { step: 5, min: -100, max: 100, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "%" } });
-int_params!(TrimDbParams<i8>      { step: 1, min: -24, max: 12, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "dB" } });
-int_params!(BitsParams<u8>        { step: 1, min: 1, max: 16 });
-int_params!(DecimateParams<u8>    { step: 1, min: 1, max: 255 });
 
 // Carrier
 int_params!(TransposeParams<i8>   { step: 1, min: -36, max: 36 });
@@ -366,8 +374,6 @@ pub struct PerformOpts {
     pub gate: ButtonOption<SwitchParams>,
     #[option(true)]
     pub comp: ButtonOption<SwitchParams>,
-    #[option(true)]
-    pub drive: ButtonOption<SwitchParams>,
     #[option(true)]
     pub vocoder: ButtonOption<SwitchParams>,
     #[option(true)]
@@ -433,26 +439,6 @@ pub struct CompOpts {
 }
 
 #[derive(OptionPage, Clone)]
-pub struct DriveOpts {
-    #[option]
-    pub mode: EnumOption<DriveMode>,
-    #[option(12)]
-    pub gain: IntOption<DriveDbParams>,
-    #[option(0)]
-    pub bias: IntOption<BiasParams>,
-    #[option(100)]
-    pub mix: IntOption<PercentParams>,
-    #[option(0)]
-    pub trim: IntOption<TrimDbParams>,
-    #[option]
-    pub auto_trim: EnumOption<OnOffDefaultOn>,
-    #[option(8)]
-    pub bits: IntOption<BitsParams>,
-    #[option(1)]
-    pub decimate: IntOption<DecimateParams>,
-}
-
-#[derive(OptionPage, Clone)]
 pub struct CarrierOpts {
     #[option(0)]
     pub transpose: IntOption<TransposeParams>,
@@ -482,6 +468,38 @@ pub struct CarrierOpts {
     pub noise: IntOption<UnitParams>,
     #[option]
     pub source: EnumOption<CarrierSource>,
+}
+
+/// OCTAVE page (own page: CARRIER is at the 16-options-per-page limit): each
+/// played note also sounds these octaves; the 6 voices are shared (1 slot on
+/// -> 3 notes, 2 -> 2, 3..5 -> 1).
+#[derive(OptionPage, Clone)]
+pub struct OctaveOpts {
+    #[option]
+    pub oct1: EnumOption<OctSlot>,
+    #[option]
+    pub oct2: EnumOption<OctSlot>,
+    #[option]
+    pub oct3: EnumOption<OctSlot>,
+    #[option]
+    pub oct4: EnumOption<OctSlot>,
+    #[option]
+    pub oct5: EnumOption<OctSlot>,
+}
+
+impl OctaveOpts {
+    /// Octave stacking registers: (number of active slots, their offsets
+    /// packed as signed 3-bit fields, first active slot at bit 0).
+    pub fn stack(&self) -> (i32, i32) {
+        let (mut n, mut packed) = (0, 0);
+        for s in [self.oct1.value, self.oct2.value, self.oct3.value, self.oct4.value, self.oct5.value] {
+            if let Some(o) = s.octaves() {
+                packed |= (o & 7) << (3 * n);
+                n += 1;
+            }
+        }
+        (n, packed)
+    }
 }
 
 impl CarrierOpts {
@@ -647,9 +665,7 @@ impl Opts {
             CcTarget::MixVocoder => &self.mix.vocoder,
             CcTarget::GateThreshold => &self.gate.threshold,
             CcTarget::CompThreshold => &self.comp.threshold,
-            CcTarget::DriveGain => &self.drive.gain,
-            CcTarget::DriveBias => &self.drive.bias,
-            CcTarget::DriveMix => &self.drive.mix,
+            CcTarget::Unused1 | CcTarget::Unused2 | CcTarget::Unused3 => return None,
             CcTarget::CarTranspose => &self.carrier.transpose,
             CcTarget::CarFine => &self.carrier.fine,
             CcTarget::CarSpread => &self.carrier.spread,
@@ -699,10 +715,10 @@ pub struct Opts {
     pub gate: GateOpts,
     #[page(Page::Comp)]
     pub comp: CompOpts,
-    #[page(Page::Drive)]
-    pub drive: DriveOpts,
     #[page(Page::Carrier)]
     pub carrier: CarrierOpts,
+    #[page(Page::Octave)]
+    pub octave: OctaveOpts,
     #[page(Page::Vocoder)]
     pub vocoder: VocoderOpts,
     #[page(Page::Mix)]

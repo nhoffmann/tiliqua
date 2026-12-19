@@ -122,33 +122,6 @@ impl ParamWriter {
         let v = if fx.comp { c.makeup.value as i32 } else { 0 };
         self.put(vx, P_COMP_MAKEUP, v, || db_to_lg(v as f32));
 
-        // Drive
-        let d = &o.drive;
-        let v = d.mode.value as i32;
-        self.put(vx, P_DRIVE_MODE, v, || v);
-        let gain = d.gain.value as i32;
-        self.put(vx, P_DRIVE_DRIVE, gain, || ((256.0 * db_lin(gain as f32)).round() as i32).min(65535));
-        let v = d.bias.value as i32;
-        self.put(vx, P_DRIVE_BIAS, v, || v * 32767 / 100);
-        let v = if fx.drive { d.mix.value } else { 0 };
-        self.put(vx, P_DRIVE_MIX, v as i32, || pct(v, 32768));
-        // trim (Q14), with auto trim ~ 1 / min(drive, 8) (+18 dB cap): keeps
-        // soft / hard / fold near the dry loudness
-        let trim = d.trim.value as i32;
-        let auto = on_d(d.auto_trim.value);
-        let key = if fx.drive { (gain << 16) | ((trim & 0xFF) << 8) | auto } else { -1 };
-        self.put(vx, P_DRIVE_TRIM, key, || {
-            if !fx.drive {
-                return 16384;
-            }
-            let comp = if auto == 1 { -(gain.min(18) as f32) } else { 0.0 };
-            ((16384.0 * db_lin(trim as f32 + comp)).round() as i32).min(65535)
-        });
-        let v = d.bits.value as i32;
-        self.put(vx, P_DRIVE_BITS, v, || v);
-        let v = d.decimate.value as i32;
-        self.put(vx, P_DRIVE_DECIMATE, v, || v);
-
         // Carrier
         let k = &o.carrier;
         let v = k.transpose.value as i32;
@@ -157,6 +130,9 @@ impl ParamWriter {
         self.put(vx, P_CAR_FINE, v, || v * 1024 / 100);
         let v = k.spread.value as i32;
         self.put(vx, P_CAR_SPREAD, v, || (v * 1024 / 100).min(16383));
+        let (n, packed) = o.octave.stack();
+        self.put(vx, P_MIDI_STACK, n, || n);
+        self.put(vx, P_MIDI_OCTS, packed, || packed);
         // level (with auto level, see `CarrierOpts::level_raw`); the raw value is
         // its own key: it depends on level, auto, saw, pulse, sub and noise
         let v = k.level_raw();

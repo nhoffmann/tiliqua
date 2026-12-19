@@ -26,6 +26,9 @@ Copied from ``tiliqua.midi.voice_tracker`` (upstream, unmodified) and reduced:
 - Voice stealing: with all voices held, a new note takes the voice holding the
   oldest note (Juno-106 behaviour; upstream drops the note). The stolen voice's
   gate drops for ``STEAL_GAP`` cycles first, so its envelope retriggers.
+- Voice limit (TQ-VX octave stacking, 2026-12-19, ``n_voices`` input): notes
+  are allocated / stolen among voices ``0 .. n_voices - 1`` only; voices at or
+  above the limit are released (gate and slot cleared) as soon as it drops.
 - Unison (Phase 4.6, ``unison`` input): every NOTE_ON goes to all voices (last-note
   priority, no note stack). A new note while the voices are gated changes the pitch
   without retriggering the envelopes (legato; glides with portamento). NOTE_OFF of
@@ -76,6 +79,7 @@ class JunoVoiceTracker(wiring.Component):
             "i": In(stream.Signature(MidiMessage)),
             "voice_active": In(data.ArrayLayout(unsigned(1), max_voices)),
             "unison": In(1),
+            "n_voices": In(range(max_voices + 1), init=max_voices),
             # last voice a NOTE_ON was committed to (CV outputs, Phase 5.3)
             "last_voice": Out(range(max_voices)),
             "o": Out(JunoVoiceState).array(max_voices),
@@ -109,11 +113,14 @@ class JunoVoiceTracker(wiring.Component):
         for n in range(1, self.max_voices):
             nix = Signal(range(self.max_voices), name=f"best_ix{n}")
             nage = Signal(range(self.AGE_MAX + 1), name=f"best_age{n}")
-            older = ages[n] > best_age
+            older = (ages[n] > best_age) & (n < self.n_voices)
             m.d.comb += [nix.eq(Mux(older, n, best_ix)), nage.eq(Mux(older, ages[n], best_age))]
             best_ix, best_age = nix, nage
         m.d.sync += oldest.eq(best_ix)
         steal_wait = Signal(range(self.STEAL_GAP + 1))
+        # last voice index in use (voice limit; at least voice 0)
+        last = Signal(range(self.max_voices))
+        m.d.comb += last.eq(Mux(self.n_voices == 0, 0, self.n_voices - 1))
 
         # FSM to process incoming MIDI messages one at a time and update
         # internal memories based on these messagse.
@@ -158,7 +165,7 @@ class JunoVoiceTracker(wiring.Component):
                                 self.o[n].note == msg.midi_payload.note_on.note)
                 with m.If(match_found):
                     m.next = 'NOTE-ON-COMMIT'
-                with m.Elif(voice_ix_write == self.max_voices - 1):
+                with m.Elif(voice_ix_write == last):
                     m.d.sync += voice_ix_write.eq(0)
                     m.next = 'NOTE-ON-SELECT-IDLE'
                 with m.Else():
@@ -173,7 +180,7 @@ class JunoVoiceTracker(wiring.Component):
                             m.d.comb += slot_active.eq(self.voice_active[n])
                 with m.If(~voice_mask.bit_select(voice_ix_write, 1) & ~slot_active):
                     m.next = 'NOTE-ON-COMMIT'
-                with m.Elif(voice_ix_write == self.max_voices - 1):
+                with m.Elif(voice_ix_write == last):
                     m.d.sync += voice_ix_write.eq(0)
                     m.next = 'NOTE-ON-SELECT'
                 with m.Else():
@@ -185,7 +192,7 @@ class JunoVoiceTracker(wiring.Component):
                     m.next = 'NOTE-ON-COMMIT'
                 with m.Else():
                     m.d.sync += voice_ix_write.eq(voice_ix_write + 1)
-                    with m.If(voice_ix_write == self.max_voices - 1):
+                    with m.If(voice_ix_write == last):
                         # no free note slot: steal the oldest note
                         m.d.sync += [voice_ix_write.eq(oldest), steal_wait.eq(self.STEAL_GAP)]
                         m.next = 'NOTE-ON-STEAL'
@@ -279,4 +286,9 @@ class JunoVoiceTracker(wiring.Component):
                 m.d.sync += self.pitch_bend.as_value().eq((pb - 8192) << 2)
                 m.next = 'WAIT-VALID'
 
+        # voices above the limit: released and free (after the FSM: wins)
+        for n in range(1, self.max_voices):
+            with m.If(n > last):
+                m.d.sync += [voice_mask.bit_select(n, 1).eq(0), sustain_mask.bit_select(n, 1).eq(0),
+                             self.o[n].gate.eq(0)]
         return m

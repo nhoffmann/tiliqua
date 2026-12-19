@@ -1,5 +1,5 @@
 //! Presets (PLAN.md phase 4 step 6): 16 USER slots A1..B8 plus 8 built-in
-//! factory sounds F1..F8, holding the sound pages PERFORM, GATE, COMP, DRIVE, CARRIER,
+//! factory sounds F1..F8, holding the sound pages PERFORM, GATE, COMP, CARRIER, OCTAVE,
 //! VOCODER, MIX, DELAY. OUT, MIDI and MISC are rig settings and stay in
 //! the upstream option save.
 //!
@@ -25,12 +25,12 @@ use opts::{OptionPage, OptionString, OptionTrait};
 use strum::IntoEnumIterator;
 
 use crate::options::{
-    CarrierOpts, CompOpts, DelayOpts, DriveOpts, GateOpts, MixOpts, Opts, PatchNum, PerformOpts,
+    CarrierOpts, CompOpts, DelayOpts, GateOpts, MixOpts, OctaveOpts, Opts, PatchNum, PerformOpts,
     PresetBank, VocoderOpts,
 };
 
 pub const FORMAT: u8 = 1;
-/// Max record size (header + entries). Today's 63 sound options need ~390 B.
+/// Max record size (header + entries). Today's 59 sound options need ~370 B.
 pub const BLOB_MAX: usize = 768;
 const ENTRY_MAX: usize = 16;
 
@@ -51,7 +51,7 @@ pub const AUTOSAVE_MS: u32 = 2_000;
 
 macro_rules! sound_pages {
     ($o:expr, $method:ident) => {
-        [$o.perform.$method(), $o.gate.$method(), $o.comp.$method(), $o.drive.$method(), $o.carrier.$method(),
+        [$o.perform.$method(), $o.gate.$method(), $o.comp.$method(), $o.carrier.$method(), $o.octave.$method(),
          $o.vocoder.$method(), $o.mix.$method(), $o.delay.$method()]
     };
 }
@@ -62,13 +62,13 @@ macro_rules! sound_pages {
 // `test_preset.rs` checks that this list covers all options of the sound pages.
 macro_rules! sound_layout {
     ($m:ident) => {
-        $m!(perform: PerformOpts [gate, comp, drive, vocoder, delay, body]);
+        $m!(perform: PerformOpts [gate, comp, vocoder, delay, body]);
         $m!(gate: GateOpts [threshold, hold, attack, release, range, chop, chop_ms, chop_duty,
                             chop_edge, cv_ramp]);
         $m!(comp: CompOpts [threshold, ratio, attack, release, makeup]);
-        $m!(drive: DriveOpts [mode, gain, bias, mix, trim, auto_trim, bits, decimate]);
         $m!(carrier: CarrierOpts [transpose, fine, spread, level, auto_level, even_level, saw, pulse,
                                   pw, sub, noise, source]);
+        $m!(octave: OctaveOpts [oct1, oct2, oct3, oct4, oct5]);
         $m!(vocoder: VocoderOpts [level, attack, release, shift, rotate, freeze, freeze_bands,
                                   mute_bands]);
         $m!(mix: MixOpts [dry, vocoder, bass, bass_follow, saturate, push]);

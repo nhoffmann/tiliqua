@@ -18,7 +18,7 @@ fn everything_is_on_by_default_and_in_the_factory_sounds() {
         let mut o = Opts::default();
         crate::factory::apply(&mut o, i);
         let e = Effects::of(&o);
-        assert!(e.gate && e.comp && e.drive && e.vocoder && e.delay && e.body, "factory {i}");
+        assert!(e.gate && e.comp && e.vocoder && e.delay && e.body, "factory {i}");
         assert_eq!(e.key_mask(), 0xFFF);
         assert_eq!(e.dry(&o), o.mix.dry.value);
         assert_eq!(e.feedback(&o), o.delay.feedback.value);
@@ -29,7 +29,7 @@ fn everything_is_on_by_default_and_in_the_factory_sounds() {
 fn one_press_toggles_a_switch() {
     let mut o = Opts::default();
     o.tracker.page.value = Page::Perform;
-    o.tracker.selected = Some(3);
+    o.tracker.selected = Some(2);
     o.toggle_modify();
     assert!(!o.perform.vocoder.value);
     assert!(!o.modify(), "no edit mode to leave");
@@ -83,17 +83,17 @@ fn even_level_makeup_only_with_the_table() {
 #[test]
 fn switches_are_part_of_a_preset_and_old_presets_load_with_all_on() {
     let mut o = f1();
-    o.perform.drive.value = false;
+    o.perform.comp.value = false;
     o.perform.delay.value = false;
     let mut buf = [0u8; preset::BLOB_MAX];
     let n = preset::encode(&o, &mut buf).unwrap();
     let mut d = Opts::default();
     assert!(preset::decode(&mut d, &buf[..n]));
-    assert!(!d.perform.drive.value && !d.perform.delay.value && d.perform.gate.value);
+    assert!(!d.perform.comp.value && !d.perform.delay.value && d.perform.gate.value);
 
     // a record from before the PERFORM page: same, without its entries
     let drop = [o.perform.gate.key().value(), o.perform.comp.key().value(),
-                o.perform.drive.key().value(), o.perform.vocoder.key().value(),
+                o.perform.vocoder.key().value(),
                 o.perform.delay.key().value(), o.perform.body.key().value(),
                 o.carrier.even_level.key().value(), o.gate.cv_ramp.key().value()];
     let (mut old, mut pos) = (vec![buf[0], 0], 2);
@@ -105,9 +105,9 @@ fn switches_are_part_of_a_preset_and_old_presets_load_with_all_on() {
         }
         pos = end;
     }
-    assert_eq!(old[1], 55);
+    assert_eq!(old[1], 52);
     assert!(preset::decode(&mut d, &old));
-    assert!(d.perform.drive.value && d.perform.delay.value, "all on");
+    assert!(d.perform.comp.value && d.perform.delay.value, "all on");
     assert_eq!(d.mix.push.value, 24, "the sound itself is there");
 }
 
@@ -143,7 +143,6 @@ fn key_names_and_actions() {
         if let Some((_, f)) = key_action(k) {
             let mut off = Opts::default();
             match f {
-                Fx::Drive => off.perform.drive.value = false,
                 Fx::Vocoder => off.perform.vocoder.value = false,
                 Fx::Delay => off.perform.delay.value = false,
                 _ => continue,

@@ -7,15 +7,13 @@ lengths.
 Key -> action (draft layout; the per-key assignment / depth editor comes
 later). Held keys override the menu value of the parameters listed; release
 returns to the menu value. Several keys stack; for the same parameter the
-higher key wins. Click-free switching comes from the blocks themselves (drive
-mode duck + slews, vocoder level slews, delay freeze fades, vocoder freeze holds, gate chop edges).
+higher key wins. Click-free switching comes from the blocks themselves (vocoder level slews, delay freeze fades, vocoder freeze holds, gate chop edges).
 
     key  action                     overrides
     C    delay freeze               dly_freeze = 1
     C# D D#  (free: stutter 1/16, 1/32, reverse; capture buffer removed for
              FPGA space, 2026-12-07)
-    E    distortion boost           drive_drive = x256 (+48 dB)
-    F    bitcrush                   drive_mode = crush, drive_bits = 4, drive_decimate = 8
+    E F  (free: distortion boost / bitcrush; drive removed 2026-12-19)
     F#   vocoder band freeze        voc_freeze = 1
     G    vocoder full wet           voc_dry_level = 0
     G#   (free: tape stop, deferred)
@@ -34,8 +32,6 @@ from amaranth.lib import stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from tiliqua.midi.types import Status
-
-from top.tq_vx.drive import CRUSH
 
 CLOCK_TIMEOUT = 48000          # samples without a clock tick -> free running
 PERIOD_BITS = 16               # samples per clock tick (>= 1.3 BPM ... fine)
@@ -90,8 +86,6 @@ def sync_lengths_model(period, valid, menu16):
 # taking the sync lengths dict
 ACTIONS = {
     0: [("dly_freeze", 1)],
-    4: [("drive_drive", 65535)],
-    5: [("drive_mode", CRUSH), ("drive_bits", 4), ("drive_decimate", 8)],
     6: [("voc_freeze", 1)],
     7: [("voc_dry_level", 0)],
     11: [("gate_chop", 1), ("gate_chop_period", "s16")],

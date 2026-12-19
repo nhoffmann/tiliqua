@@ -50,7 +50,7 @@ class TableTests(unittest.TestCase):
 class ChainTests(unittest.TestCase):
 
     def test_chain_matches_model(self):
-        """Whole chain, driven hard (drive x16 fold, heavy compression, band
+        """Whole chain, driven hard (heavy compression, band
         shift, bass channel half following the voice, saturation, hot mix into
         the limiter); delay transparent."""
         n = 12000
@@ -60,7 +60,7 @@ class ChainTests(unittest.TestCase):
         frames[:, 2] = saw(n)
         params = dict(car_src=1, dly_level=0,
                       gate_threshold=300, comp_slope=230, comp_makeup=400,
-                      drive_mode=2, drive_drive=16 << 8, voc_shift=2,
+                      voc_shift=2,
                       voc_dry_level=10000, voc_level=70000, lim_makeup=-80,
                       body_level=1 << 15, body_follow=1 << 14, body_drive=1 << 13)
         y, rec = block_render.render("top.tq_vx.core:VxCore", frames.astype(np.int16),
@@ -103,11 +103,11 @@ class KeyMaskTests(unittest.TestCase):
                 await ctx.tick()
             await param("voc_dry_level", 16384)
             for name, k, mask in (("free", 0, 0xFFF), ("held", 1 << 7, 0xFFF),
-                                  ("masked", 1 << 7, 0xFFF & ~(1 << 7)), ("other", 1 << 4, 0xF7F)):
+                                  ("masked", 1 << 7, 0xFFF & ~(1 << 7)), ("other", 1 << 0, 0xF7F)):
                 await param("perf_mask", mask)
                 ctx.set(keys, k)
                 await ctx.tick().repeat(3)
-                got[name] = (ctx.get(dut.vocoder.dry_level), ctx.get(dut.drive.drive))
+                got[name] = (ctx.get(dut.vocoder.dry_level), ctx.get(dut.delay.freeze))
 
         sim = Simulator(dut)
         sim.add_clock(1 / 60e6)
@@ -116,7 +116,7 @@ class KeyMaskTests(unittest.TestCase):
         self.assertEqual(got["held"][0], 0)
         self.assertEqual(got["masked"], got["free"])
         self.assertEqual(got["free"][0], 16384)
-        self.assertEqual(got["other"], (16384, 65535))
+        self.assertEqual(got["other"], (16384, 1))
 
 
 if __name__ == "__main__":

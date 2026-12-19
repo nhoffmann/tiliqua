@@ -102,13 +102,12 @@ fn panel_stays_inside_the_round_screen() {
 #[test]
 fn panel_images() {
     let Ok(dir) = std::env::var("PANEL_OUT") else { return };
-    // keys held: C (delay, switched off below), F (bitcrush), A (free)
+    // keys held: C (delay, switched off below), F (free), A (free)
     let m = Meter { level: 1500, peak: 5200, open: true, keys: 1 | 1 << 5 | 1 << 9, ..Default::default() };
     for (i, page) in Page::iter().enumerate().filter(|(_, p)| *p != Page::Help) {
         let mut o = Opts::default();
         crate::factory::apply(&mut o, 0);
         o.preset.status.value = "F1 vocoder*".parse().unwrap();
-        o.perform.drive.value = false;
         o.perform.delay.value = false;
         o.tracker.page.value = page;
         o.tracker.selected = Some(1);

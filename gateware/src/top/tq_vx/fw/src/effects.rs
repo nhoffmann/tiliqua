@@ -2,8 +2,8 @@
 //! [`Effects`] turns the options into the values `params.rs` writes; pure
 //! logic, host-tested (`fw_test/test_effects.rs`). Also the gate meter.
 //!
-//! Off means: gate always open, no chop; compressor 1:1 without makeup; drive
-//! dry at unity; vocoder muted with the voice passed on dry, no bass channel
+//! Off means: gate always open, no chop; compressor 1:1 without makeup;
+//! vocoder muted with the voice passed on dry, no bass channel
 //! (it plays the carrier's notes); delay takes no new input and its echoes ring
 //! out; body (bass + saturation) transparent. The limiter is always on.
 
@@ -22,21 +22,18 @@ pub const DRY_FALLBACK: u16 = 100;
 pub const RING_OUT_MAX: u16 = 90;
 
 /// Performance-octave keys (bit = note % 12) per effect, see `perf.py`.
-const KEYS_DRIVE: i32 = 1 << 4 | 1 << 5;
 const KEYS_VOCODER: i32 = 1 << 6 | 1 << 7;
 const KEYS_DELAY: i32 = 1;
 
 /// Effect a PERFORM switch stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fx { Gate, Comp, Drive, Vocoder, Delay, Body }
+pub enum Fx { Gate, Comp, Vocoder, Delay, Body }
 
 /// Performance-octave key (note % 12) -> what it does while held, and the
 /// effect it belongs to (`perf.py`, top.py help). Free keys: `None`.
 pub fn key_action(k: usize) -> Option<(&'static str, Fx)> {
     match k {
         0 => Some(("delay freeze", Fx::Delay)),
-        4 => Some(("drive boost", Fx::Drive)),
-        5 => Some(("bitcrush", Fx::Drive)),
         6 => Some(("vocoder freeze", Fx::Vocoder)),
         7 => Some(("vocoder only", Fx::Vocoder)),
         11 => Some(("gate chop", Fx::Gate)),
@@ -60,7 +57,6 @@ pub fn key_name(k: usize, o: &Opts) -> heapless::String<6> {
 pub struct Effects {
     pub gate: bool,
     pub comp: bool,
-    pub drive: bool,
     pub vocoder: bool,
     pub delay: bool,
     pub body: bool,
@@ -72,7 +68,7 @@ impl Effects {
     pub fn of(o: &Opts) -> Self {
         let p = &o.perform;
         Self {
-            gate: p.gate.value, comp: p.comp.value, drive: p.drive.value,
+            gate: p.gate.value, comp: p.comp.value,
             vocoder: p.vocoder.value, delay: p.delay.value, body: p.body.value,
             even: o.carrier.even_level.value == OnOffDefaultOn::On
                 && o.carrier.source.value == CarrierSource::Internal,
@@ -117,7 +113,7 @@ impl Effects {
 
     pub fn on(&self, fx: Fx) -> bool {
         match fx {
-            Fx::Gate => self.gate, Fx::Comp => self.comp, Fx::Drive => self.drive,
+            Fx::Gate => self.gate, Fx::Comp => self.comp,
             Fx::Vocoder => self.vocoder, Fx::Delay => self.delay, Fx::Body => self.body,
         }
     }
@@ -125,8 +121,7 @@ impl Effects {
     /// Performance keys that may act: not those of effects that are off.
     pub fn key_mask(&self) -> i32 {
         let off = |on: bool, keys: i32| if on { 0 } else { keys };
-        0xFFF & !(off(self.drive, KEYS_DRIVE) | off(self.vocoder, KEYS_VOCODER)
-                  | off(self.delay, KEYS_DELAY))
+        0xFFF & !(off(self.vocoder, KEYS_VOCODER) | off(self.delay, KEYS_DELAY))
     }
 }
 

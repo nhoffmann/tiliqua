@@ -165,6 +165,16 @@ fn fixed_key_layout() {
 }
 
 #[test]
+fn f5_dub_throws() {
+    for i in 0..crate::factory::N {
+        let mut o = Opts::default();
+        crate::factory::apply(&mut o, i);
+        let want = if i == 4 { DelaySend::Throw } else { DelaySend::Always };
+        assert!(o.delay.send.value == want, "factory {i}");
+    }
+}
+
+#[test]
 fn key_strip_on_every_page() {
     let mut o = Opts::default();
     assert_eq!(key_strip(0, 0, &o, 44).as_str(), "");

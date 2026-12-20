@@ -65,9 +65,11 @@ pub fn apply(o: &mut Opts, i: usize) {
             o.delay.level.value = 20;
         }
         // dub (replaces "fuzz", drive removed 2026-12-19; draft): vocoder with a
-        // dotted-eighth echo at 120 BPM, long feedback
+        // dotted-eighth echo at 120 BPM, long feedback; throw (user, 2026-12-20):
+        // only what is sung while key C# acts goes into the delay
         4 => {
             o.mix.dry.value = 10;
+            o.delay.send.value = DelaySend::Throw;
             o.delay.time.value = 375;
             o.delay.feedback.value = 70;
             o.delay.level.value = 45;

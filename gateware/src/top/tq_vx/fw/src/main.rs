@@ -368,7 +368,7 @@ fn load_sound(app: &Mutex<RefCell<App>>, view: &mut Opts, ctl: &mut PresetCtl,
         preset::copy_sound(view, live);
         ok
     });
-    ctl.loaded(loc, preset::sound_hash(view), loc.is_some() && !ok);
+    ctl.loaded(loc, preset::sound_hash(view));
     match loc {
         Some(l) => info!("preset: load {} {}{}", preset::slot_name(l), preset::sound_name(l),
                          if ok { "" } else { "(empty)" }),
@@ -559,7 +559,7 @@ fn main() -> ! {
                         _ => false,
                     };
                     if ok {
-                        preset_ctl.loaded(Some(slot), preset::sound_hash(opts), false);
+                        preset_ctl.loaded(Some(slot), preset::sound_hash(opts));
                         info!("preset: wrote {}", preset::slot_name(slot));
                     } else {
                         error!("preset: write {} failed", preset::slot_name(slot));

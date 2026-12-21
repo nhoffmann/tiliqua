@@ -387,7 +387,7 @@ fn factory_status_fits() {
         let mut c2 = PresetCtl::new(loc, Some(loc), 1, 1);
         let s = c2.status(loc, 2);
         assert_eq!(s.as_str(), format!("{} {}*", slot_name(loc), name));
-        c2.loaded(Some(loc), 2, false);
+        c2.loaded(Some(loc), 2);
     }
     assert_eq!(c.status(F1, 1).as_str(), "F1 vocoder");
 }
@@ -460,7 +460,7 @@ fn write_needs_two_presses_and_picks_the_target_in_between() {
     assert_eq!(c.status(B5, 100).as_str(), "write B5?");
     assert_eq!(c.step(20, B5, true, true, false, false), Action::Write(B5));
     assert!(!c.armed());
-    c.loaded(Some(B5), 100, false);
+    c.loaded(Some(B5), 100);
     assert_eq!(c.step(30, B5, true, false, false, false), Action::None, "no reload after write");
     assert_eq!(c.status(B5, 100).as_str(), "B5");
 }
@@ -491,11 +491,11 @@ fn init_and_edited_marker() {
     assert_eq!(c.status(A1, 100).as_str(), "A1");
     assert_eq!(c.status(A1, 101).as_str(), "A1*");
     assert_eq!(c.step(0, A1, true, false, true, false), Action::Init);
-    c.loaded(None, 7, false);
+    c.loaded(None, 7);
     assert_eq!(c.status(A1, 7).as_str(), "init");
     assert_eq!(c.status(A1, 8).as_str(), "init*");
-    c.loaded(Some(A3), 0, true);
-    assert_eq!(c.status(A3, 0).as_str(), "A3 empty");
+    c.loaded(Some(A3), 0);
+    assert_eq!(c.status(A3, 0).as_str(), "A3");
     assert_eq!(c.status(A3, 1).as_str(), "A3*");
 }
 
@@ -509,7 +509,7 @@ fn autosave_after_the_last_edit() {
     assert!(c.autosave_due(1000 + AUTOSAVE_MS, 102));
     c.autosaved(102);
     assert!(!c.autosave_due(10_000, 102));
-    c.loaded(Some(A3), 102, false);
+    c.loaded(Some(A3), 102);
     assert!(c.autosave_due(20_000, 102));
 }
 
@@ -517,7 +517,7 @@ fn autosave_after_the_last_edit() {
 fn factory_locations_load_but_are_never_written() {
     let mut c = ctl();
     assert_eq!(c.step(0, F3, true, false, false, false), Action::Load(F3));
-    c.loaded(Some(F3), 200, false);
+    c.loaded(Some(F3), 200);
     assert_eq!(c.status(F3, 200).as_str(), "F3 choir");
     assert_eq!(c.status(F3, 201).as_str(), "F3 choir*");
     // arming on a factory sound moves the target to USER A3 (same patch number)

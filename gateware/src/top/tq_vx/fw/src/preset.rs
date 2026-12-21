@@ -333,8 +333,6 @@ pub enum Action {
 pub struct PresetCtl {
     /// Location of the loaded / written sound, `None` after init.
     pub active: Option<Loc>,
-    /// The active slot was empty when loaded.
-    pub empty: bool,
     /// Hash of the sound when loaded / written (edited marker).
     snap: u32,
     armed_at: Option<u32>,
@@ -349,7 +347,7 @@ impl PresetCtl {
     /// `sel`: the location shown at boot, `hash`: the restored sound.
     pub fn new(sel: Loc, active: Option<Loc>, snap: u32, hash: u32) -> Self {
         Self {
-            active, empty: false, snap, armed_at: None, last_sel: sel,
+            active, snap, armed_at: None, last_sel: sel,
             saved: (hash, active, snap), last_hash: hash, changed_at: 0,
         }
     }
@@ -411,10 +409,9 @@ impl PresetCtl {
     }
 
     /// A sound was loaded / written / initialised (`hash` = its sound hash).
-    pub fn loaded(&mut self, active: Option<Loc>, hash: u32, empty: bool) {
+    pub fn loaded(&mut self, active: Option<Loc>, hash: u32) {
         self.active = active;
         self.snap = hash;
-        self.empty = empty;
     }
 
     pub fn edited(&self, hash: u32) -> bool {
@@ -447,8 +444,6 @@ impl PresetCtl {
         }
         if self.edited(hash) {
             write!(&mut s, "*").ok();
-        } else if self.empty {
-            write!(&mut s, " empty").ok();
         }
         s
     }

@@ -4,8 +4,9 @@
 //! used for the HELP page.
 //!
 //! - Header: preset status, then previous page, current page (framed), next page.
-//! - PERFORM: mic level (as on GATE), then one large light per effect; a press toggles the selected one. While
-//!   FX-octave keys are held, their note and effect are listed below.
+//! - PERFORM: mic level (as on GATE), then one row of effect switches (amber =
+//!   on, a press toggles the selected one). Acting FX-octave keys: note and
+//!   effect listed below.
 //! - GATE: mic level above the threshold slider on the same scale, gate state.
 //! - CC-MAP: one row per slot (CC number, target).
 //! - Every other page: acting FX keys in one line at the bottom (latched ones
@@ -44,7 +45,9 @@ const Y_BOTTOM: i32 = 234;
 const Y_KEYS: i32 = 260;        // key strip (every page but PERFORM)
 const KEYS_CHARS: usize = 44;   // fits the circle at Y_KEYS
 const ROW_MAX: i32 = 44;
-const ROW_PERFORM: i32 = 54;
+const ROW_SWITCH: i32 = 44;     // PERFORM effect switches, one row
+const W_SWITCH: i32 = 100;
+const GAP_SWITCH: i32 = 10;
 const KEY_LINES: i32 = 3;      // held keys listed under the PERFORM switches
 const X_LABEL: i32 = -98;       // labels end here
 const X_WIDGET: i32 = -80;
@@ -230,24 +233,25 @@ fn perform<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts, m: &Meter) -
     let view = opts.view().options();
     // mic level first: is the gate set up right?
     level_row(p, opts, m, "MIC LEVEL", Y_TOP + ROW_METER / 2)?;
-    let y0 = Y_TOP + ROW_METER + 12;
+    // effect switches: one box per effect, amber = on; a press toggles the
+    // selected one (until the performance keys switch effects)
+    let mid = Y_TOP + ROW_METER + 12 + ROW_SWITCH / 2;
+    let n = view.len() as i32;
+    let x0 = -(n * W_SWITCH + (n - 1) * GAP_SWITCH) / 2;
     for (i, opt) in view.iter().enumerate() {
-        let y = y0 + i as i32 * ROW_PERFORM;
-        let mid = y + ROW_PERFORM / 2;
+        let x = x0 + i as i32 * (W_SWITCH + GAP_SWITCH);
         let (on, sel) = (opt.percent() > 0.5, opts.selected() == Some(i));
-        let label = if opt.name() == "body" { "BASS + SAT" } else { &upper(opt.name()) };
-        p.text(label, X_LABEL + 40, mid, if sel { I_SEL } else if on { I_BRIGHT } else { I_TEXT - 2 },
-               Alignment::Right)?;
-        p.light(-20, mid, 120, 32, on)?;
-        p.text(if on { "ON" } else { "OFF" }, X_VALUE + 4, mid, if on { I_SEL } else { I_TEXT },
-               Alignment::Left)?;
+        let label = if opt.name() == "body" { "BASS+SAT" } else if opt.name() == "vocoder" { "VOCODER" }
+                    else { &upper(opt.name()) };
+        p.light(x, mid, W_SWITCH, 36, on)?;
+        p.text(label, x + W_SWITCH / 2, mid, if on { 0 } else { I_TEXT - 2 }, Alignment::Center)?;
         if sel {
-            p.select(y, ROW_PERFORM, false)?;
+            p.frame(x - 4, mid - 22, W_SWITCH + 8, 44, I_SEL)?;
         }
     }
     // while FX-octave keys act (held or latched): note and the effect it brings in
     let fx = Effects::of(opts);
-    let mut y = y0 + view.len() as i32 * ROW_PERFORM + 24;
+    let mut y = mid + ROW_SWITCH / 2 + 30;
     for (n, k) in (0..12).filter(|&k| m.keys >> k & 1 != 0).enumerate() {
         if n as i32 == KEY_LINES {
             p.text("...", 0, y, I_TEXT, Alignment::Center)?;

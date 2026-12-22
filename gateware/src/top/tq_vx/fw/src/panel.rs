@@ -4,7 +4,7 @@
 //! used for the HELP page.
 //!
 //! - Header: preset status, then previous page, current page (framed), next page.
-//! - PERFORM: one large light per effect; a press toggles the selected one. While
+//! - PERFORM: mic level (as on GATE), then one large light per effect; a press toggles the selected one. While
 //!   FX-octave keys are held, their note and effect are listed below.
 //! - GATE: mic level above the threshold slider on the same scale, gate state.
 //! - CC-MAP: one row per slot (CC number, target).
@@ -228,7 +228,9 @@ fn upper(s: &str) -> heapless::String<32> {
 #[inline(never)]
 fn perform<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts, m: &Meter) -> Result<(), D::Error> {
     let view = opts.view().options();
-    let y0 = Y_TOP + 4;
+    // mic level first: is the gate set up right?
+    level_row(p, opts, m, "MIC LEVEL", Y_TOP + ROW_METER / 2)?;
+    let y0 = Y_TOP + ROW_METER + 12;
     for (i, opt) in view.iter().enumerate() {
         let y = y0 + i as i32 * ROW_PERFORM;
         let mid = y + ROW_PERFORM / 2;
@@ -318,21 +320,9 @@ const ROW_METER: i32 = 36;
 #[inline(never)]
 fn meter_rows<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts, m: &Meter)
     -> Result<(), D::Error> {
-    let x_of = |db: i32| X_WIDGET + (db - METER_MIN_DB) * W_WIDGET / -METER_MIN_DB;
     let mid = Y_TOP + ROW_METER / 2;
+    level_row(p, opts, m, "mic level", mid)?;
     let thr = opts.gate.threshold.value;
-    p.text("mic level", X_LABEL, mid, I_TEXT, Alignment::Right)?;
-    p.frame(X_WIDGET - 1, mid - 11, W_WIDGET + 2, 22, I_FRAME)?;
-    let level = x_of(level_db(m.level));
-    p.fill(X_WIDGET, mid - 8, level - X_WIDGET, 16, if m.open { I_SEL } else { I_TEXT - 2 })?;
-    let peak = level_db(m.peak);
-    p.fill(x_of(peak) - 1, mid - 10, 2, 20, I_BRIGHT)?;
-    let t = x_of(thr as i32);
-    p.fill(t - 1, mid - 15, 3, 30, I_BRIGHT)?;
-    let mut s: heapless::String<12> = heapless::String::new();
-    write!(s, "{}dB", peak).ok();
-    p.text(&s, X_VALUE, mid, I_BRIGHT, Alignment::Left)?;
-
     let mid = mid + ROW_METER;
     p.text("gate", X_LABEL, mid, I_TEXT, Alignment::Right)?;
     p.light(X_WIDGET, mid, 44, 22, m.open)?;
@@ -346,6 +336,25 @@ fn meter_rows<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts, m: &Meter
         "CLOSED"
     };
     p.text(state, X_WIDGET + 60, mid, if m.open { I_SEL } else { I_BRIGHT }, Alignment::Left)
+}
+
+/// Mic level bar on the threshold slider's scale (amber while the gate is
+/// open), peak and threshold marks, peak in dB. GATE and PERFORM pages.
+#[inline(never)]
+fn level_row<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts, m: &Meter, label: &str,
+                                        mid: i32) -> Result<(), D::Error> {
+    let x_of = |db: i32| X_WIDGET + (db - METER_MIN_DB) * W_WIDGET / -METER_MIN_DB;
+    p.text(label, X_LABEL, mid, I_TEXT, Alignment::Right)?;
+    p.frame(X_WIDGET - 1, mid - 11, W_WIDGET + 2, 22, I_FRAME)?;
+    let level = x_of(level_db(m.level));
+    p.fill(X_WIDGET, mid - 8, level - X_WIDGET, 16, if m.open { I_SEL } else { I_TEXT - 2 })?;
+    let peak = level_db(m.peak);
+    p.fill(x_of(peak) - 1, mid - 10, 2, 20, I_BRIGHT)?;
+    let t = x_of(opts.gate.threshold.value as i32);
+    p.fill(t - 1, mid - 15, 3, 30, I_BRIGHT)?;
+    let mut s: heapless::String<12> = heapless::String::new();
+    write!(s, "{}dB", peak).ok();
+    p.text(&s, X_VALUE, mid, I_BRIGHT, Alignment::Left)
 }
 
 #[inline(never)]

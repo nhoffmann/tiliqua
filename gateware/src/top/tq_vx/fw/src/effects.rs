@@ -88,6 +88,14 @@ pub fn key_strip(keys: u16, latched: u16, o: &Opts, max: usize) -> heapless::Str
 
 const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
+/// PERFORM key table entry: note (no octave) and a label of at most 7
+/// characters, shown in the column of the key's effect. Free keys: `None`.
+pub fn key_cell(k: usize) -> Option<(&'static str, &'static str, Fx)> {
+    const LABEL: [&str; 12] = ["freeze", "throw", "runaway", "time/2", "oct up", "oct dn",
+                               "freeze", "only", "hold", "drop", "", "chop"];
+    key_action(k).map(|(_, f)| (NOTE_NAMES[k % 12], LABEL[k % 12], f))
+}
+
 /// Name of key `k` of the performance octave: `C2`, `F#2` (octave numbers as
 /// on the MIDI page, `c2` = notes 36..47).
 pub fn key_name(k: usize, o: &Opts) -> heapless::String<6> {

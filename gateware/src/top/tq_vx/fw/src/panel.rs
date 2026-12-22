@@ -5,8 +5,8 @@
 //!
 //! - Header: preset status, then previous page, current page (framed), next page.
 //! - PERFORM: mic level (as on GATE), then one row of effect switches (amber =
-//!   on, a press toggles the selected one). Acting FX-octave keys: note and
-//!   effect listed below.
+//!   on, a press toggles the selected one). Below each effect its
+//!   performance keys in fixed places, lit while they act.
 //! - GATE: mic level above the threshold slider on the same scale, gate state.
 //! - CC-MAP: one row per slot (CC number, target).
 //! - Every other page: acting FX keys in one line at the bottom (latched ones
@@ -27,7 +27,7 @@ use tiliqua_hal::embedded_graphics::{
 use tiliqua_lib::color::HI8;
 use opts::{OptionTrait, Options};
 
-use crate::effects::{key_action, key_name, key_strip, level_db, Effects, Meter, METER_MIN_DB};
+use crate::effects::{key_cell, key_strip, level_db, Effects, Meter, METER_MIN_DB};
 use crate::options::{Opts, Page, GATE_OPEN_DB};
 
 const I_OFF: u8 = 3;      // unlit light
@@ -48,7 +48,7 @@ const ROW_MAX: i32 = 44;
 const ROW_SWITCH: i32 = 44;     // PERFORM effect switches, one row
 const W_SWITCH: i32 = 100;
 const GAP_SWITCH: i32 = 10;
-const KEY_LINES: i32 = 3;      // held keys listed under the PERFORM switches
+const ROW_KEY: i32 = 26;        // PERFORM key table rows
 const X_LABEL: i32 = -98;       // labels end here
 const X_WIDGET: i32 = -80;
 const W_WIDGET: i32 = 180;
@@ -249,23 +249,29 @@ fn perform<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts, m: &Meter) -
             p.frame(x - 4, mid - 22, W_SWITCH + 8, 44, I_SEL)?;
         }
     }
-    // while FX-octave keys act (held or latched): note and the effect it brings in
+    // the performance keys, fixed places in the column of their effect:
+    // dim = idle, amber = held, amber box = latched; a switched-off effect's
+    // keys stay dim
     let fx = Effects::of(opts);
-    let mut y = mid + ROW_SWITCH / 2 + 30;
-    for (n, k) in (0..12).filter(|&k| m.keys >> k & 1 != 0).enumerate() {
-        if n as i32 == KEY_LINES {
-            p.text("...", 0, y, I_TEXT, Alignment::Center)?;
-            break;
-        }
-        let mut s: heapless::String<48> = heapless::String::new();
-        let latched = if m.latched >> k & 1 != 0 { "  (latched)" } else { "" };
-        let i = match key_action(k) {
-            Some((what, f)) if fx.on(f) => { write!(s, "{}  {}{}", key_name(k, opts), what, latched).ok(); I_SEL }
-            Some((what, _)) => { write!(s, "{}  {}: switched off", key_name(k, opts), what).ok(); I_TEXT - 2 }
-            None => { write!(s, "{}  no effect", key_name(k, opts)).ok(); I_TEXT - 2 }
+    let mut rows = [0i32; 5];
+    for k in 0..12 {
+        let Some((note, label, f)) = key_cell(k) else { continue };
+        let col = f as usize;
+        let x = x0 + col as i32 * (W_SWITCH + GAP_SWITCH);
+        let y = mid + ROW_SWITCH / 2 + 26 + rows[col] * ROW_KEY;
+        rows[col] += 1;
+        let (acts, latched) = (fx.on(f) && m.keys >> k & 1 != 0, m.latched >> k & 1 != 0);
+        let i = if !acts {
+            if fx.on(f) { I_TEXT - 2 } else { I_FRAME - 1 }
+        } else if latched {
+            p.fill(x, y - 12, W_SWITCH, 24, I_SEL)?;
+            0
+        } else {
+            I_SEL
         };
-        p.text(&s, 0, y, i, Alignment::Center)?;
-        y += 26;
+        let mut s: heapless::String<12> = heapless::String::new();
+        write!(s, "{:<2} {}", note, label).ok();
+        p.text(&s, x + 6, y, i, Alignment::Left)?;
     }
     Ok(())
 }

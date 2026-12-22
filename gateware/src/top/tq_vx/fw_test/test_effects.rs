@@ -194,3 +194,18 @@ fn playing_keeps_the_menu() {
     assert!(!voice_present(lin(-70.0), -90), "always-open gate: only real input counts");
     assert!(voice_present(lin(-55.0), -90));
 }
+
+#[test]
+fn key_columns_follow_the_perform_switches() {
+    // panel.rs puts a key under switch number `Fx as usize`
+    let mut o = Opts::default();
+    o.tracker.page.value = Page::Perform;
+    let names: Vec<_> = o.view().options().iter().map(|x| x.name()).collect();
+    assert_eq!(names, ["gate", "comp", "vocoder", "delay", "body"]);
+    assert_eq!([Fx::Gate, Fx::Comp, Fx::Vocoder, Fx::Delay, Fx::Body].map(|f| f as usize), [0, 1, 2, 3, 4]);
+    for k in 0..12 {
+        if let Some((note, label, _)) = key_cell(k) {
+            assert!(note.len() + 1 + label.len() <= 9, "{note} {label} fits the column");
+        }
+    }
+}

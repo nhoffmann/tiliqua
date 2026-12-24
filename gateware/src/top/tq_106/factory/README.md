@@ -1,5 +1,9 @@
 # Factory bank
 
+> **User guide:** <https://github.com/nhoffmann/tq-106/blob/main/docs/factory-bank.md>
+> (download, `make-bank.sh`, checksums, tape formats, conversion, bank format). This
+> file is the developer note next to the code.
+
 TQ-106 can play the Roland Juno-106 and Juno-60 factory patches (PRESET page
 groups `60 A` / `60 B` / `106 A` / `106 B`, MIDI bank select 2 / 1). The firmware
 contains **no Roland data**: you make the bank yourself from recordings of

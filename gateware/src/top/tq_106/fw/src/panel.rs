@@ -378,7 +378,8 @@ const MISC_ROWS: &[Row] = &[
     ("MIDI CH", &[(1, W::Window(60))]),
     ("USB HOST", &[(2, ON_OFF)]),
     ("SERIAL", &[(3, ON_OFF)]),
-    ("OPTIONS", &[(4, W::Button("SAVE")), (5, W::Button("WIPE"))]),
+    ("CHORD", &[(4, W::HSlider(150, false))]),
+    ("OPTIONS", &[(5, W::Button("SAVE")), (6, W::Button("WIPE"))]),
 ];
 
 fn rows_for(page: Page) -> &'static [Row] {

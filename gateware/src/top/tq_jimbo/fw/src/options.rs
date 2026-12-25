@@ -497,6 +497,10 @@ pub struct MiscOpts {
     pub menu: EnumOption<MenuTimeout>,
     #[option(Switch::On)]
     pub accel: EnumOption<Switch>,
+    // chord normalisation (chordnorm.rs): 0 = Juno voice sum, 1 = a chord as loud
+    // as one note; default 0.625: a 6-note chord ~ +3 dB over one (Juno: ~ +8 dB)
+    #[option(20480)]
+    pub chord_norm: IntOption<LevelParams>,
     #[option(false)]
     pub save_opts: ButtonOption<OneShotButtonParams>,
     #[option(false)]

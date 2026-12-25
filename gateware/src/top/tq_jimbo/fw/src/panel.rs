@@ -469,7 +469,8 @@ const MISC_ROWS: &[Row] = &[
     ("THEME", &[(4, W::Leds(&["normal", "contrast"]))]),
     ("MENU", &[(5, W::Leds(&["2 s", "4 s", "8 s", "16 s", "always"]))]),
     ("ACCEL", &[(6, ON_OFF)]),
-    ("OPTIONS", &[(7, W::Button("SAVE")), (8, W::Button("WIPE"))]),
+    ("CHORD", &[(7, W::HSlider(220, false))]),
+    ("OPTIONS", &[(8, W::Button("SAVE")), (9, W::Button("WIPE"))]),
 ];
 
 fn rows_for(page: Page) -> &'static [Row] {

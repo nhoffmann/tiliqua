@@ -2,8 +2,11 @@
 """
 TQ-CUT audio core (PLAN.md phase 1).
 
-    in0 / in1 (stereo) -> capture (stereo PSRAM ring buffers) -> out0 / out1
-    out2 / out3 = 0 (jacks 2 / 3 not decided yet)
+    in0 / in1 (stereo) -> capture (stereo PSRAM ring buffers) -> out2 / out3
+    out0 / out1 = a copy of out2 / out3 (jacks 0 / 1 not decided yet)
+
+Main out on out2 / out3 as in the other projects (lab: module out2 / out3 ->
+M4 in 3 / 4; user, 2026-12-26).
 
 The dry signal passes untouched until a performance key acts; then the
 capture block crossfades to the slice (insert effect, wet only while acting).
@@ -131,7 +134,8 @@ class CutCore(wiring.Component):
             cap.o.ready.eq(self.o.ready),
             self.o.payload.as_value().eq(Cat(cap.o.payload[0].as_value(),
                                              cap.o.payload[1].as_value(),
-                                             Const(0, 32))),
+                                             cap.o.payload[0].as_value(),
+                                             cap.o.payload[1].as_value())),
         ]
 
         # PSRAM: both capture lines (arbitrated inside the capture block)
@@ -140,7 +144,7 @@ class CutCore(wiring.Component):
 
 
 class CutModel:
-    """Bit-exact reference for out0 / out1 of ``CutCore`` from the acting keys
+    """Bit-exact reference for out2 / out3 (= out0 / out1) of ``CutCore`` from the acting keys
     per frame (MIDI decoding / latch not modelled: pass ``keys``) and the beat
     (``beat`` per frame: from the clock or the free tempo). Starts when the
     PSRAM is cleared (the core passes dry before)."""

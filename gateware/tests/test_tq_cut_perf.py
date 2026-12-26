@@ -219,7 +219,7 @@ class CoreTests(unittest.TestCase):
                 while not ctx.get(core.o.valid):
                     await ctx.tick()
                 pl = ctx.get(core.o.payload.as_value())
-                out.append([to_signed(pl), to_signed(pl >> 16), pl >> 32])
+                out.append([to_signed(pl), to_signed(pl >> 16), to_signed(pl >> 32), to_signed(pl >> 48)])
                 await ctx.tick()
 
         sim = Simulator(top)
@@ -227,7 +227,7 @@ class CoreTests(unittest.TestCase):
         sim.add_testbench(tb)
         sim.run()
         got = np.array(out)
-        self.assertTrue(np.all(got[:, 2] == 0))             # out2 / out3 silent
+        self.assertTrue(np.array_equal(got[:, 2:], got[:, :2]))     # out2 / out3 = out0 / out1 (main out)
         model = CutModel(buf=buf)
         exp = np.array([model.step((left[k], right[k]), keys_at[k], beat) for k in range(n)])
         self.assertTrue(np.array_equal(got[:, :2], exp))

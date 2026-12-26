@@ -14,10 +14,10 @@ TQ-CUT: stereo buffer effect (stutter, reverse, half / double speed).
            │in3 │◄─ (not used yet)
            └────┘
            ┌────┐
-           │out0│─► left out
-           │out1│─► right out
-           │out2│─► (not used yet)
-           │out3│─► (not used yet)
+           │out0│─► left out (copy of out2)
+           │out1│─► right out (copy of out3)
+           │out2│─► left out
+           │out3│─► right out
            └────┘
 
 Any stereo signal passes untouched until a performance key acts: then a
@@ -210,7 +210,7 @@ class CutSoc(TiliquaSoc):
     # Stored in manifest and used by bootloader for brief summary of each bitstream.
     bitstream_help = BitstreamHelp(
         brief="TQ-CUT: stereo stutter / reverse",
-        io_left=['in L', 'in R', '', '', 'out L', 'out R', '', ''],
+        io_left=['in L', 'in R', '', '', 'out L (copy)', 'out R (copy)', 'out L', 'out R'],
         io_right=['navigate menu', '', 'video out', '', '', 'TRS MIDI in']
     )
 

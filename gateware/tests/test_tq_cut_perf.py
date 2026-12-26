@@ -17,7 +17,9 @@ from top.tq_cut.block_render import SimPSRAM
 from top.tq_cut.capture import REVERSE, STUTTER
 from top.tq_cut.core import CutCore, CutModel, FREE_BEAT
 from top.tq_cut.midi_in import CutMidi
-from top.tq_cut.perf import CutKeys, CutKeysModel
+from tiliqua.midi.types import Status
+
+from top.tq_cut.perf import CLOCK_TIMEOUT, CutKeys, CutKeysModel, PerfClock
 
 C, Cs, D, Ds, E, F, Fs, G = 0, 1, 2, 3, 4, 5, 6, 7
 BEAT = 24000
@@ -174,6 +176,69 @@ MASK = 0xFFFF
 def to_signed(v):
     v &= MASK
     return v - (1 << 16) if v >> 15 else v
+
+
+def run_clock(periods, gap_after=None):
+    """Drive ``PerfClock``: one sample tick every 2 cycles, a clock message
+    on the cycle between (never with a tick), ``periods`` = samples between
+    clock messages. ``gap_after``: (index, samples) pause the clock (timeout).
+    Returns (after each clock message: beat, beat_valid, valid)."""
+    dut = PerfClock()
+    out = []
+
+    async def tb(ctx):
+        async def clock_msg():
+            ctx.set(dut.rt.valid, 1)
+            ctx.set(dut.rt.payload, Status.RT.CLOCK)
+            await ctx.tick()
+            ctx.set(dut.rt.valid, 0)
+            out.append((ctx.get(dut.beat), ctx.get(dut.beat_valid), ctx.get(dut.valid)))
+
+        async def samples(n):
+            for _ in range(n):
+                ctx.set(dut.tick, 1)
+                await ctx.tick()
+                ctx.set(dut.tick, 0)
+                await ctx.tick()
+
+        await clock_msg()
+        for k, p in enumerate(periods):
+            await samples(p)
+            if gap_after and k == gap_after[0]:
+                await samples(gap_after[1])
+            await clock_msg()
+
+    sim = Simulator(dut)
+    sim.add_clock(1 / 60e6)
+    sim.add_testbench(tb)
+    sim.run()
+    return out
+
+
+class ClockTests(unittest.TestCase):
+
+    def test_beat_is_the_24_tick_sum(self):
+        """Jittered ticks (128 bpm = 937.5 samples, +-12): the beat is the sum
+        of the 24 periods, not 24 x the last one; valid after one quarter."""
+        rng = random.Random(3)
+        periods = [937 + rng.randint(-12, 12) for _ in range(24 * 3)]
+        out = run_clock(periods)
+        for i, (beat, bv, valid) in enumerate(out):
+            n = i                       # periods measured so far
+            self.assertEqual(valid, int(n >= 1))
+            self.assertEqual(bv, int(n >= 24), i)
+            if n >= 24:
+                q = n // 24
+                self.assertEqual(beat, sum(periods[24 * (q - 1):24 * q]), i)
+
+    def test_restart_after_timeout_counts_a_fresh_quarter(self):
+        periods = [940] * 30 + [930] * 30
+        out = run_clock(periods, gap_after=(29, CLOCK_TIMEOUT))
+        self.assertEqual(out[24][:2], (940 * 24, 1))
+        # after the pause: clock seen anew at message 30, a quarter later valid again
+        self.assertEqual(out[30][1:], (0, 0))
+        self.assertEqual(out[53][1], 0)
+        self.assertEqual(out[54][:2], (930 * 24, 1))   # 24 periods after the restart message
 
 
 class CoreTests(unittest.TestCase):

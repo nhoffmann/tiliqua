@@ -26,8 +26,9 @@ Rules (user, 2026-12-26):
   / off) while engaged is a retrigger: a fresh slice ending now. Speed is
   live: no retrigger.
 
-``beat`` = samples per quarter note: from the MIDI clock (24 ticks per
-quarter) while it runs, else the menu's free tempo (``free_beat``).
+``beat`` = samples per quarter note: from the MIDI clock while it runs
+(samples over the last 24 ticks; 24 x the last tick during the first
+quarter), else the menu's free tempo (``free_beat``).
 
 ``CutKeys`` updates once per audio frame (``tick``), so every channel of a
 frame sees the same controls; ``CutKeysModel`` is its bit-exact reference.
@@ -53,37 +54,63 @@ SPEED_1X, SPEED_HALF, SPEED_DOUBLE = 256, 128, 512
 
 
 class PerfClock(wiring.Component):
-    """MIDI clock follower (copy of ``top/tq_vx/perf.py``). ``tick`` strobes
-    once per audio sample; ``rt`` the MIDI realtime messages. ``period`` =
-    samples between the last two clock ticks, ``valid`` while clock is
-    running. ``stb`` pulses for one cycle when ``period`` holds a new
-    measurement (the cycle after the tick)."""
+    """MIDI clock follower (from ``top/tq_vx/perf.py``, plus the beat
+    average). ``tick`` strobes once per audio sample; ``rt`` the MIDI realtime
+    messages. ``period`` = samples between the last two clock ticks, ``valid``
+    while clock is running. ``stb`` pulses for one cycle when ``period`` holds
+    a new measurement (the cycle after the tick).
+
+    ``beat`` = samples over the last 24 ticks (one quarter note), measured
+    once per 24 ticks; ``beat_valid`` once the first full quarter is counted
+    since the clock (re)started. Summing 24 ticks instead of 24 x the last
+    tick cuts the tick jitter of a MIDI clock (about 0.2 ms from a computer)
+    from 24 x to 1 x (lab, 2026-12-26: 24 x the last tick put held loops up
+    to 1.2 % off the tempo). A sample tick in the same cycle as a clock
+    message is not counted (as for ``period``)."""
 
     rt: In(stream.Signature(Status.RT))
     tick: In(1)
     period: Out(unsigned(PERIOD_BITS))
     valid: Out(1)
     stb: Out(1)
+    beat: Out(unsigned(LEN_BITS))
+    beat_valid: Out(1)
 
     def elaborate(self, platform):
         m = Module()
         count = Signal(range(CLOCK_TIMEOUT + 1))
         seen = Signal(range(3))
-        m.d.comb += [self.rt.ready.eq(1), self.valid.eq((seen == 2) & (count < CLOCK_TIMEOUT))]
+        bcount = Signal(LEN_BITS)       # samples since the last 24-tick mark
+        nt = Signal(range(24))          # clock ticks since that mark
+        bvalid = Signal()
+        m.d.comb += [self.rt.ready.eq(1), self.valid.eq((seen == 2) & (count < CLOCK_TIMEOUT)),
+                     self.beat_valid.eq(bvalid & self.valid)]
         m.d.sync += self.stb.eq(0)
         with m.If(self.rt.valid & (self.rt.payload == Status.RT.CLOCK)):
             with m.If(seen != 0):
                 m.d.sync += [self.period.eq(count), self.stb.eq(1)]
+                with m.If(nt == 23):
+                    m.d.sync += [self.beat.eq(bcount), bvalid.eq(1), bcount.eq(0), nt.eq(0)]
+                with m.Else():
+                    m.d.sync += nt.eq(nt + 1)
+            with m.Else():
+                m.d.sync += [bcount.eq(0), nt.eq(0), bvalid.eq(0)]
             m.d.sync += [count.eq(0), seen.eq(Mux(seen == 2, 2, seen + 1))]
         with m.Elif(self.tick & (count != CLOCK_TIMEOUT)):
             m.d.sync += count.eq(count + 1)
+            with m.If(bcount != LEN_MAX):
+                m.d.sync += bcount.eq(bcount + 1)
         with m.If(self.tick & (count == CLOCK_TIMEOUT - 1)):
-            m.d.sync += seen.eq(0)
+            m.d.sync += [seen.eq(0), bvalid.eq(0)]
         return m
 
 
-def beat_model(period, valid, free_beat):
-    return min(24 * period, LEN_MAX) if valid else min(free_beat, LEN_MAX)
+def beat_model(period, valid, free_beat, beat=0, beat_valid=0):
+    """``CutCore``'s beat: the 24-tick sum once counted, 24 x the last tick
+    before that, the free tempo without clock."""
+    if valid:
+        return beat if beat_valid else min(24 * period, LEN_MAX)
+    return min(free_beat, LEN_MAX)
 
 
 def _highest(bits, n):

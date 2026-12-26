@@ -103,12 +103,15 @@ class CutCore(wiring.Component):
         tick = Signal()
         m.d.comb += [tick.eq(self.i.valid & self.i.ready), clk.tick.eq(tick)]
 
-        # beat (samples per quarter): MIDI clock x 24, else the free tempo
+        # beat (samples per quarter): MIDI clock (24-tick sum, 24 x the last
+        # tick during the first quarter), else the free tempo
         # (registered: clock follower -> capture length is not one path)
         p24 = Signal(LEN_BITS + 6)
         m.d.comb += p24.eq((clk.period << 4) + (clk.period << 3))
         lmax = (1 << LEN_BITS) - 1
-        with m.If(clk.valid):
+        with m.If(clk.beat_valid):
+            m.d.sync += self.beat.eq(clk.beat)
+        with m.Elif(clk.valid):
             m.d.sync += self.beat.eq(Mux(p24 > lmax, lmax, p24))
         with m.Else():
             m.d.sync += self.beat.eq(regs["cut_free_beat"])

@@ -527,6 +527,8 @@ class SynthPeripheral(wiring.Component):
     class Voice(csr.Register, access="r"):
         note:   csr.Field(csr.action.R, unsigned(8))
         cutoff: csr.Field(csr.action.R, unsigned(8))
+        # tracker gate (key held): the firmware's chord normalisation (fw chordnorm.rs)
+        gate:   csr.Field(csr.action.R, unsigned(1))
 
     class Fx(csr.Register, access="w"):
         """HPF position (0 bass boost, 1 flat, 2 240 Hz, 3 720 Hz), chorus (0 off, 1 I, 2 II, 3 I+II)."""
@@ -690,7 +692,8 @@ class SynthPeripheral(wiring.Component):
         for i, voice in enumerate(self._voices):
             m.d.comb += [
                 voice.f.note.r_data  .eq(self.synth.voice_states[i].note),
-                voice.f.cutoff.r_data.eq(self.synth.voice_cutoffs[i])
+                voice.f.cutoff.r_data.eq(self.synth.voice_cutoffs[i]),
+                voice.f.gate.r_data  .eq(self.synth.voice_states[i].gate),
             ]
 
         # HPF / chorus

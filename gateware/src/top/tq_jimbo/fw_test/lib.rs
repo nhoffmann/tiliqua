@@ -30,9 +30,15 @@ pub mod lfo;
 pub mod glide;
 #[path = "../fw/src/vcf.rs"]
 pub mod vcf;
+// micromath::F32Ext is only needed on the riscv target (no std float methods)
+#[allow(unused_imports)]
+#[path = "../fw/src/chordnorm.rs"]
+pub mod chordnorm;
 
 #[cfg(test)]
 mod test_preset;
+#[cfg(test)]
+mod test_chordnorm;
 #[cfg(test)]
 mod test_libbank;
 #[cfg(test)]

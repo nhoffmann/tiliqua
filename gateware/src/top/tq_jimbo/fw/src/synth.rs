@@ -22,6 +22,18 @@ impl Synth {
         ]
     }
 
+    /// Tracker gates (key held), one bit per voice.
+    pub fn voice_gates(&self) -> [bool; N_VOICES] {
+        [
+            self.registers.voices0().read().gate().bit(),
+            self.registers.voices1().read().gate().bit(),
+            self.registers.voices2().read().gate().bit(),
+            self.registers.voices3().read().gate().bit(),
+            self.registers.voices4().read().gate().bit(),
+            self.registers.voices5().read().gate().bit(),
+        ]
+    }
+
     pub fn voice_cutoffs(&self) -> [u8; N_VOICES] {
         [
             self.registers.voices0().read().cutoff().bits(),

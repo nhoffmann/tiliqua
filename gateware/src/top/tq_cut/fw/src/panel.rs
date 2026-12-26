@@ -3,8 +3,9 @@
 //! used for the HELP page.
 //!
 //! - Header: clock status, then previous page, current page (framed), next page.
-//! - CUT: tempo / clock rows, then the performance octave as a table (lit while
-//!   a key acts, filled while latched; keys still to come are dim).
+//! - CUT: tempo / clock rows, then the two performance octaves as a table
+//!   (lower left, upper right; lit while a key acts, filled while latched;
+//!   keys still to come and free keys are dim).
 //! - CC-MAP: one row per slot (CC number, target).
 //! - Every page but CUT: acting keys in one line at the bottom (latched ones
 //!   in brackets), so a latched key isn't forgotten.
@@ -24,7 +25,7 @@ use tiliqua_hal::embedded_graphics::{
 use tiliqua_lib::color::HI8;
 use opts::{OptionTrait, Options};
 
-use crate::keys::{key_action, key_label, key_strip, Status, NOTE_NAMES};
+use crate::keys::{fx_octave_number, key_action, key_label, key_strip, Status, N_KEYS, NOTE_NAMES};
 use crate::options::{Opts, Page};
 
 const I_OFF: u8 = 3;      // unlit light
@@ -42,7 +43,7 @@ const Y_BOTTOM: i32 = 234;
 const Y_KEYS: i32 = 260;        // key strip (every page but CUT)
 const KEYS_CHARS: usize = 44;   // fits the circle at Y_KEYS
 const ROW_MAX: i32 = 44;
-const ROW_KEY: i32 = 30;        // CUT key table rows
+const ROW_KEY: i32 = 22;        // CUT key table rows (12 per column)
 const W_KEY: i32 = 200;         // CUT key table column
 const GAP_KEY: i32 = 20;
 const X_LABEL: i32 = -98;       // labels end here
@@ -214,26 +215,33 @@ fn header<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts) -> Result<(),
     Ok(())
 }
 
-/// The performance octave, two columns of six keys: note and action. Dim:
-/// not built yet; bright: idle; amber: acting; amber fill: latched.
+/// The two performance octaves, one column each (lower: rates, upper:
+/// play), twelve keys per column: note and action. Dim: not built yet or
+/// free; bright: idle; amber: acting; amber fill: latched.
 #[inline(never)]
 fn key_table<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts, st: &Status, top: i32)
     -> Result<(), D::Error> {
-    let oct: &str = opts.midi.fx_octave.value.into();
-    let mut s: heapless::String<24> = heapless::String::new();
-    write!(s, "keys {}", oct.trim_start_matches('c')).ok();
-    p.text(&s, 0, top, I_TEXT, Alignment::Center)?;
     let x0 = -(2 * W_KEY + GAP_KEY) / 2;
-    for k in 0..12 {
-        let (col, row) = (k / 6, k % 6);
+    let oct = fx_octave_number(opts);
+    for col in 0..2 {
         let x = x0 + col as i32 * (W_KEY + GAP_KEY);
-        let y = top + 30 + row as i32 * ROW_KEY;
+        let mut s: heapless::String<24> = heapless::String::new();
+        match oct {
+            Some(n) => write!(s, "{} c{}", ["rates", "play"][col], n + col as i32),
+            None => write!(s, "{} (off)", ["rates", "play"][col]),
+        }.ok();
+        p.text(&s, x + 8, top, I_TEXT, Alignment::Left)?;
+    }
+    for k in 0..N_KEYS {
+        let (col, row) = (k / 12, k % 12);
+        let x = x0 + col as i32 * (W_KEY + GAP_KEY);
+        let y = top + 26 + row as i32 * ROW_KEY;
         let (acts, latched) = (st.keys >> k & 1 != 0, st.latched >> k & 1 != 0);
         let built = key_action(k).is_some();
         let i = if !built {
             I_FRAME - 1
         } else if acts && latched {
-            p.fill(x, y - 12, W_KEY, 24, I_SEL)?;
+            p.fill(x, y - 11, W_KEY, 22, I_SEL)?;
             0
         } else if acts {
             I_SEL
@@ -241,7 +249,7 @@ fn key_table<D: DrawTarget<Color = HI8>>(p: &mut Pen<D>, opts: &Opts, st: &Statu
             I_TEXT
         };
         let mut s: heapless::String<16> = heapless::String::new();
-        write!(s, "{:<2}  {}", NOTE_NAMES[k], key_label(k)).ok();
+        write!(s, "{:<2}  {}", NOTE_NAMES[k % 12], key_label(k)).ok();
         p.text(&s, x + 8, y, i, Alignment::Left)?;
     }
     Ok(())

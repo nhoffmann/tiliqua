@@ -62,10 +62,10 @@ class CutCore(wiring.Component):
         self.keys = CutKeys()
         self.clock = PerfClock()
         self.free_beat = Signal(LEN_BITS, init=FREE_BEAT, name="free_beat")
-        # performance keys allowed to act (bit = note % 12)
-        self.perf_mask = Signal(12, init=0xFFF, name="perf_mask")
+        # performance keys allowed to act (bit = note - 12 * fx_octave, 0 .. 23)
+        self.perf_mask = Signal(24, init=0xFFFFFF, name="perf_mask")
         # status for the firmware
-        self.fx_keys = Signal(12, name="fx_keys")
+        self.fx_keys = Signal(24, name="fx_keys")
         self.beat = Signal(LEN_BITS, name="beat")
         super().__init__()
 

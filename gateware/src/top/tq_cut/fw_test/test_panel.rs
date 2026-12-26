@@ -72,7 +72,7 @@ fn draw(o: &Opts, m: &Status) -> Frame {
 #[test]
 fn panel_stays_inside_the_round_screen() {
     let mut bad = Vec::new();
-    let m = Status { keys: 0xFFF, latched: 0xFFF };
+    let m = Status { keys: 0xFF_FFFF, latched: 0xFF_FFFF };
     for page in Page::iter().filter(|p| *p != Page::Help) {
         let name: &str = page.into();
         for turn in [0i32, -400, 400] {
@@ -102,8 +102,8 @@ fn panel_stays_inside_the_round_screen() {
 #[test]
 fn panel_images() {
     let Ok(dir) = std::env::var("PANEL_OUT") else { return };
-    // keys acting: D (1/16), E (reverse, latched)
-    let m = Status { keys: 1 << 2 | 1 << 4, latched: 1 << 4 };
+    // keys acting: G (1/16), upper C (reverse, latched)
+    let m = Status { keys: 1 << 7 | 1 << 12, latched: 1 << 12 };
     for (i, page) in Page::iter().enumerate().filter(|(_, p)| *p != Page::Help) {
         let mut o = Opts::default();
         o.cut.status.value = "midi 120.0 bpm".parse().unwrap();

@@ -33,18 +33,21 @@ side). Slice lengths follow MIDI clock (TRS MIDI in), else CUT tempo.
         CC-MAP   cc1 to1 .. cc8 to8 (CC number, target option)
         MISC     cc-highlight serial-debug theme save-opts wipe-opts
 
-Performance keys (MIDI page fx-octave, default C2..B2): hold = active
-while held, tap = latch on (tap again = off). Several keys combine:
-a rate key sets the slice, E / F / G change how it plays.
+Performance keys, two octaves (MIDI page fx-octave = the lower one,
+default C2..B3): hold = active while held, tap = latch on (tap again =
+off). A rate key (lower octave) sets the slice, upper C / D / E change
+how it plays; a modifier alone loops 1 beat.
 
     .. code-block:: text
 
-        C   stutter 1/4           F#  (freeze, later)
-        C#  stutter 1/8           G   double speed
-        D   stutter 1/16          G#  (tape stop, later)
-        D#  stutter 1/32          A   (beat repeat, later)
-        E   reverse               A#  (granular, later)
-        F   half speed            B   (free)
+        lower: rates              upper: play
+        C   1 bar   C#  1/2T      C   reverse     F   (freeze, later)
+        D   1/2     D#  1/4T      D   half speed  G   (tape stop, later)
+        E   1/4                   E   double      A   (beat repeat, later)
+        F   1/8     F#  1/8T                      B   (granular, later)
+        G   1/16    G#  1/16T
+        A   1/32    A#  1/32T
+        B   1/64
 
 """
 
@@ -93,15 +96,16 @@ class CutPeripheral(wiring.Component):
         value: csr.Field(csr.action.W, unsigned(5))
 
     class Status(csr.Register, access="r"):
-        """Acting performance-octave keys (held or latched, bit = note % 12,
-        before the mask), MIDI clock running, capture buffer ready."""
-        fx_keys: csr.Field(csr.action.R, unsigned(12))
+        """Acting performance keys (held or latched, bit = note - 12 x
+        fx-octave, 0 .. 23, before the mask), MIDI clock running, capture
+        buffer ready."""
+        fx_keys: csr.Field(csr.action.R, unsigned(24))
         clock: csr.Field(csr.action.R, unsigned(1))
         ready: csr.Field(csr.action.R, unsigned(1))
 
     class FxLatch(csr.Register, access="r"):
-        """Latched performance-octave keys (bit = note % 12; also in ``fx_keys``)."""
-        value: csr.Field(csr.action.R, unsigned(12))
+        """Latched performance keys (bits as ``fx_keys``; also in ``fx_keys``)."""
+        value: csr.Field(csr.action.R, unsigned(24))
 
     class Beat(csr.Register, access="r"):
         """Samples per quarter note in use (MIDI clock or free tempo)."""
@@ -139,10 +143,10 @@ class CutPeripheral(wiring.Component):
 
 
         # status (registered: no path from the audio core into the CPU bus)
-        st_keys = Signal(12)
+        st_keys = Signal(24)
         st_clock = Signal()
         st_ready = Signal()
-        st_latch = Signal(12)
+        st_latch = Signal(24)
         st_beat = Signal(20)
         m.d.sync += [st_keys.eq(self.core.fx_keys), st_clock.eq(self.core.clock.valid),
                      st_ready.eq(self.core.capture.ready), st_latch.eq(self.core.midi.fx_latch),

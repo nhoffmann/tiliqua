@@ -33,6 +33,6 @@ impl ParamWriter {
         self.put(cut, P_MIDI_FX_OCTAVE, v, || v);
         let v = o.cut.tempo.value;
         self.put(cut, P_CUT_FREE_BEAT, v as i32, || beat_of_bpm(v));
-        self.put(cut, P_PERF_MASK, 0xFFF, || 0xFFF);
+        self.put(cut, P_PERF_MASK, 0xFF_FFFF, || 0xFF_FFFF);
     }
 }

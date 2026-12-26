@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: CERN-OHL-S-2.0
 """
-MIDI front end of TQ-CUT: the performance octave. Copied from
+MIDI front end of TQ-CUT: the performance keys (two octaves). Copied from
 ``top/tq_vx/midi_in.py`` without the voice tracker (TQ-CUT plays no notes).
 
-- NOTE_ON / NOTE_OFF with a note in ``fx_octave * 12 .. fx_octave * 12 + 11``
-  set / clear bit ``note % 12`` of the held keys. ``fx_octave`` >= 11: all
+- NOTE_ON / NOTE_OFF with a note in ``fx_octave * 12 .. fx_octave * 12 + 23``
+  (two octaves, user 2026-12-27) set / clear bit ``note - 12 * fx_octave``
+  of the held keys. ``fx_octave`` >= 11: all
   keys off. Notes outside the octave and other messages are ignored.
 - **Latch:** a tap (key released within ~245 ms) latches the key: it stays on
   after the release. The next press of a latched key unlatches it (the key
@@ -29,9 +30,9 @@ TAP_TICKS = 14
 class CutMidi(wiring.Component):
 
     i: In(stream.Signature(MidiMessage))
-    fx_octave: In(unsigned(4), init=3)          # notes 36 .. 47 (C2 .. B2)
-    fx_keys: Out(unsigned(12))                  # held or latched
-    fx_latch: Out(unsigned(12))                 # latched (display)
+    fx_octave: In(unsigned(4), init=3)          # notes 36 .. 59 (C2 .. B3)
+    fx_keys: Out(unsigned(24))                  # held or latched
+    fx_latch: Out(unsigned(24))                 # latched (display)
 
     def __init__(self, tap_shift=TAP_SHIFT, tap_ticks=TAP_TICKS):
         self.tap_shift, self.tap_ticks = tap_shift, tap_ticks     # tests: shorter
@@ -49,20 +50,20 @@ class CutMidi(wiring.Component):
         rel = Signal(signed(9))
         m.d.comb += rel.eq(note - lo)
         in_fx = Signal()
-        m.d.comb += in_fx.eq((is_on | is_off) & (self.fx_octave < 11) & (rel >= 0) & (rel < 12))
-        key = rel[:4]
+        m.d.comb += in_fx.eq((is_on | is_off) & (self.fx_octave < 11) & (rel >= 0) & (rel < 24))
+        key = rel[:5]
         m.d.comb += self.i.ready.eq(1)
 
-        held = Signal(12)
-        latch = Signal(12)
-        unlatch = Signal(12)          # this press unlatched the key: its release doesn't latch
+        held = Signal(24)
+        latch = Signal(24)
+        unlatch = Signal(24)          # this press unlatched the key: its release doesn't latch
         m.d.comb += [self.fx_keys.eq(held | latch), self.fx_latch.eq(latch)]
         pre = Signal(self.tap_shift)
         strobe = Signal()
         m.d.sync += pre.eq(pre + 1)
         m.d.comb += strobe.eq(pre == (1 << self.tap_shift) - 1)
         press = is_on & (msg.midi_payload.note_on.velocity != 0)
-        for k in range(12):
+        for k in range(24):
             cnt = Signal(range(self.tap_ticks + 1), name=f"tap{k}")
             with m.If(strobe & held[k] & (cnt != self.tap_ticks)):
                 m.d.sync += cnt.eq(cnt + 1)

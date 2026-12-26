@@ -72,7 +72,7 @@ pub enum CcTarget {
     Tempo,
 }
 
-/// Performance octave: MIDI octave of the FX keys.
+/// Performance keys: MIDI octave of the lower of the two FX-key octaves.
 #[repr(u8)]
 #[derive(Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
 #[strum(serialize_all = "kebab-case")]
@@ -93,7 +93,7 @@ pub enum FxOctave {
 }
 
 impl FxOctave {
-    /// gateware `midi_fx_octave`: notes 12 * n .. 12 * n + 11; 15 = off
+    /// gateware `midi_fx_octave`: notes 12 * n .. 12 * n + 23; 15 = off
     pub fn raw(self) -> i32 {
         match self {
             Self::Off => 15,

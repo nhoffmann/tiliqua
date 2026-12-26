@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: CERN-OHL-S-2.0
-"""TQ-CUT performance octave: key rules of ``CutKeysModel`` (PLAN.md "Key
-layout"), ``CutKeys`` == model, ``CutMidi`` (octave split, latch, CC 123),
+"""TQ-CUT performance keys (two octaves): key rules of ``CutKeysModel``
+(PLAN.md "Key layout"), ``CutKeys`` == model, ``CutMidi`` (octave split, latch, CC 123),
 and ``CutCore`` end to end (MIDI notes in -> stereo slice out == ``CutModel``)."""
 
 import random
@@ -19,9 +19,10 @@ from top.tq_cut.core import CutCore, CutModel, FREE_BEAT
 from top.tq_cut.midi_in import CutMidi
 from tiliqua.midi.types import Status
 
-from top.tq_cut.perf import CLOCK_TIMEOUT, CutKeys, CutKeysModel, PerfClock
+from top.tq_cut.perf import CLOCK_TIMEOUT, LEN_MAX, CutKeys, CutKeysModel, PerfClock
 
-C, Cs, D, Ds, E, F, Fs, G = 0, 1, 2, 3, 4, 5, 6, 7
+C, Cs, D, Ds, E, F, Fs, G, Gs, A, As, B = range(12)      # lower octave: rates
+REV, HALF, DBL = 12, 14, 16                              # upper C, D, E
 BEAT = 24000
 
 
@@ -42,37 +43,51 @@ class KeyRuleTests(unittest.TestCase):
         self.assertEqual(out["speed"], 256)
 
     def test_rate_keys_set_the_slice(self):
-        for k, div in ((C, 1), (Cs, 2), (D, 4), (Ds, 8)):
+        third = BEAT * 21846 >> 16                       # 8000
+        want = {C: 4 * BEAT, D: 2 * BEAT, E: BEAT, F: BEAT // 2, G: BEAT // 4, A: BEAT // 8,
+                B: BEAT // 16, Cs: 4 * third, Ds: 2 * third, Fs: third, Gs: third // 2,
+                As: third // 4}
+        for k, length in want.items():
             out = run_model([0, bits(k)])[-1]
-            self.assertEqual((out["active"], out["length"], out["mode"]), (1, BEAT // div, STUTTER))
+            self.assertEqual((out["active"], out["length"], out["mode"]), (1, length, STUTTER), k)
+        self.assertEqual(third, 8000)
+
+    def test_long_slices_saturate(self):
+        out = run_model([bits(C)], beat=(1 << 19) - 1)[-1]
+        self.assertEqual(out["length"], LEN_MAX)
 
     def test_last_rate_pressed_wins_then_shortest_held(self):
-        seq = [bits(Ds), bits(Ds, C), bits(Ds, C, Cs), bits(Ds, C)]
+        seq = [bits(A), bits(A, E), bits(A, E, F), bits(A, E)]
         out = run_model(seq)
         self.assertEqual([o["length"] for o in out], [BEAT // 8, BEAT, BEAT // 2, BEAT // 8])
+        # shortest by length, not by key: C# (4/3 beat) is longer than D# (2/3) and E (1)
+        seq = [bits(Cs, E), bits(Cs, E, B), bits(Cs, E)]
+        self.assertEqual(run_model(seq)[-1]["length"], BEAT)
+        seq = [bits(Ds), bits(Ds, D), bits(Ds, D, C), bits(Ds)]
+        self.assertEqual([o["length"] for o in run_model(seq)][-1], 2 * (BEAT * 21846 >> 16))
 
     def test_modifier_alone_uses_one_beat(self):
-        out = run_model([bits(E)])[-1]
+        out = run_model([bits(REV)])[-1]
         self.assertEqual((out["active"], out["mode"], out["length"]), (1, REVERSE, BEAT))
-        out = run_model([bits(F)])[-1]
+        out = run_model([bits(HALF)])[-1]
         self.assertEqual((out["active"], out["speed"], out["length"]), (1, 128, BEAT))
-        out = run_model([bits(G)])[-1]
+        out = run_model([bits(DBL)])[-1]
         self.assertEqual(out["speed"], 512)
 
     def test_half_double_last_wins(self):
-        out = run_model([bits(F), bits(F, G), bits(F, G), bits(F)])
+        out = run_model([bits(HALF), bits(HALF, DBL), bits(HALF, DBL), bits(HALF)])
         self.assertEqual([o["speed"] for o in out], [128, 512, 512, 128])
-        out = run_model([bits(G), bits(F, G), bits(G)])
+        out = run_model([bits(DBL), bits(HALF, DBL), bits(DBL)])
         self.assertEqual([o["speed"] for o in out], [512, 128, 512])
 
     def test_retrigger_on_slice_change_not_speed(self):
-        seq = [bits(C), bits(C), bits(C, D), bits(C, D), bits(C, D, E), bits(C, D, E, G),
-               bits(C, D, E, G), bits(C, E, G), 0]
+        seq = [bits(E), bits(E), bits(E, G), bits(E, G), bits(E, G, REV), bits(E, G, REV, DBL),
+               bits(E, G, REV, DBL), bits(E, REV, DBL), 0]
         rt = [o["retrig"] for o in run_model(seq)]
         self.assertEqual(rt, [0, 0, 1, 0, 1, 0, 0, 1, 0])
 
     def test_unbuilt_keys_do_nothing(self):
-        out = run_model([bits(Fs, 8, 9, 10, 11)])[-1]
+        out = run_model([bits(13, 15, 17, 18, 19, 20, 21, 22, 23)])[-1]
         self.assertEqual(out["active"], 0)
 
 
@@ -84,6 +99,7 @@ def run_keys_block(seq, beats):
         for keys, beat in zip(seq, beats):
             ctx.set(dut.keys, keys)
             ctx.set(dut.beat, beat)
+            await ctx.tick()            # ``third`` follows ``beat`` one cycle later
             ctx.set(dut.tick, 1)
             await ctx.tick()
             ctx.set(dut.tick, 0)
@@ -106,9 +122,9 @@ class KeysBlockTests(unittest.TestCase):
         seq, k = [], 0
         for _ in range(600):
             if rng.random() < 0.3:
-                k ^= 1 << rng.choice([C, Cs, D, Ds, E, F, G, Fs, 11])
+                k ^= 1 << rng.randrange(24)
             seq.append(k)
-        beats = [rng.choice([BEAT, 12345, 1 << 19]) for _ in seq]
+        beats = [rng.choice([BEAT, 12345, 1 << 19, (1 << 20) - 1]) for _ in seq]
         got = run_keys_block(seq, beats)
         m = CutKeysModel()
         exp = [m.step(s, b) for s, b in zip(seq, beats)]
@@ -164,10 +180,12 @@ class MidiTests(unittest.TestCase):
                              (100, note_on(40)), (200, note_off(40))])
         self.assertEqual(out, [(bits(E), 0), (bits(E), bits(E)), (bits(E), 0), (0, 0)])
 
-    def test_outside_octave_ignored_and_cc123_clears(self):
-        out = self.run_midi([(0, note_on(60)), (0, note_on(36)), (5, note_off(36)),
-                             (0, (0xB0, 123, 0))])
-        self.assertEqual(out, [(0, 0), (bits(C), 0), (bits(C), bits(C)), (0, 0)])
+    def test_outside_octaves_ignored_and_cc123_clears(self):
+        # two octaves from 36: 35 and 60 are outside, 59 (B3) is the top key
+        out = self.run_midi([(0, note_on(60)), (0, note_on(35)), (0, note_on(36)), (5, note_off(36)),
+                             (200, note_on(59)), (0, (0xB0, 123, 0))])
+        self.assertEqual(out, [(0, 0), (0, 0), (bits(C), 0), (bits(C), bits(C)),
+                               (bits(C, 23), bits(C)), (0, 0)])
 
 
 MASK = 0xFFFF
@@ -253,8 +271,8 @@ class CoreTests(unittest.TestCase):
         right = np.round(5000 * np.sin(2 * np.pi * 310 * t / 48000)).astype(np.int64) - (t % 170) * 5
         # frame -> MIDI note events (C2 = 36), sent before that frame
         events = {500: [note_on(36)], 900: [note_on(38)], 1100: [note_on(40)],
-                  1300: [note_on(43)], 1500: [note_off(40)], 1700: [note_off(36), note_off(38)],
-                  1900: [note_off(43)], 2100: [note_on(41)], 2400: [note_off(41)]}
+                  1300: [note_on(43), note_on(48)], 1500: [note_off(40)], 1700: [note_off(36), note_off(38)],
+                  1900: [note_off(43), note_off(48)], 2100: [note_on(41)], 2400: [note_off(41)]}
         core = CutCore(overrides=dict(cut_free_beat=beat), buf=buf,
                        midi_kwargs=dict(tap_shift=30, tap_ticks=1))   # no latching in this test
         top = Module()

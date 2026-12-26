@@ -1,34 +1,42 @@
 # SPDX-License-Identifier: CERN-OHL-S-2.0
 """
-TQ-CUT performance octave (PLAN.md "Key layout", phase 1): MIDI clock
-follower and the mapping from the acting keys to the capture block's
-controls.
+TQ-CUT performance keys (PLAN.md "Key layout"), two octaves (user,
+2026-12-27): MIDI clock follower and the mapping from the acting keys to the
+capture block's controls. Key bit = note - 12 * fx_octave (0 .. 23).
 
-    key  kind      action
-    C    rate      stutter 1/4      slice = 1 beat
-    C#   rate      stutter 1/8      1/2 beat
-    D    rate      stutter 1/16     1/4 beat
-    D#   rate      stutter 1/32     1/8 beat
-    E    modifier  reverse          mode = REVERSE
-    F    modifier  half speed       speed = 128 (octave down)
-    G    modifier  double speed     speed = 512 (octave up)
-    F# G# A A# B   phase 2 / 3 (not built: no action)
+    lower octave: rates (slice length; white straight, black triplets)
+    C   1 bar   (4 beats)     C#  1/2T  (4/3 beat)
+    D   1/2     (2 beats)     D#  1/4T  (2/3 beat)
+    E   1/4     (1 beat)
+    F   1/8     (1/2 beat)    F#  1/8T  (1/3 beat)
+    G   1/16    (1/4 beat)    G#  1/16T (1/6 beat)
+    A   1/32    (1/8 beat)    A#  1/32T (1/12 beat)
+    B   1/64    (1/16 beat)
+
+    upper octave: modifiers (stack with a rate key) and effects
+    C   reverse               mode = REVERSE
+    D   half speed            speed = 128 (octave down)
+    E   double speed          speed = 512 (octave up)
+    F freeze, G tape stop, A beat repeat, B granular: phase 2 / 3 (no action)
+    black keys: free
 
 Rules (user, 2026-12-26):
 
-- Any of C .. G acting engages the capture; release of the last one returns
-  to the live signal (the block crossfades).
+- Any rate key or modifier acting engages the capture; release of the last
+  one returns to the live signal (the block crossfades).
 - Several rate keys: the last one pressed wins; when it is released while
   others still act, the shortest of those takes over. A modifier without a
   rate key uses a slice of 1 beat.
-- F and G together: the last one pressed wins (same fallback).
+- Half and double together: the last one pressed wins (same fallback).
 - A change of slice (rate key pressed, the selected rate changing, reverse on
   / off) while engaged is a retrigger: a fresh slice ending now. Speed is
   live: no retrigger.
 
 ``beat`` = samples per quarter note: from the MIDI clock while it runs
 (samples over the last 24 ticks; 24 x the last tick during the first
-quarter), else the menu's free tempo (``free_beat``).
+quarter), else the menu's free tempo (``free_beat``). Triplet lengths use
+``third = beat * 21846 >> 16`` (beat / 3, +-1 sample). Lengths beyond the
+capture buffer (1 bar below about 44 bpm) are clamped by the capture block.
 
 ``CutKeys`` updates once per audio frame (``tick``), so every channel of a
 frame sees the same controls; ``CutKeysModel`` is its bit-exact reference.
@@ -47,9 +55,17 @@ PERIOD_BITS = 16               # samples per clock tick (>= 1.3 BPM ... fine)
 LEN_BITS = 20
 LEN_MAX = (1 << LEN_BITS) - 1
 
-KEY_REVERSE, KEY_HALF, KEY_DOUBLE = 4, 5, 7
-RATE_MASK = 0x00F               # C .. D#
-ACT_MASK = 0x0BF                # C .. F, G
+N_KEYS = 24
+KEY_REVERSE, KEY_HALF, KEY_DOUBLE = 12, 14, 16      # upper C, D, E
+RATE_MASK = 0xFFF                                   # lower octave
+ACT_MASK = RATE_MASK | 1 << KEY_REVERSE | 1 << KEY_HALF | 1 << KEY_DOUBLE
+# rate keys, longest slice first (rank = index): C D C# E D# F F# G G# A A# B
+RANK_KEYS = (0, 2, 1, 4, 3, 5, 6, 7, 8, 9, 10, 11)
+# per rank: (triplet, shift): length = (third if triplet else beat) << / >> shift
+RANK_LEN = ((0, 2), (0, 1), (1, 2), (0, 0), (1, 1), (0, -1),
+            (1, 0), (0, -2), (1, -1), (0, -3), (1, -2), (0, -4))
+THIRD_MUL = 21846                                   # beat / 3 = beat * 21846 >> 16
+NO_RATE = 15
 SPEED_1X, SPEED_HALF, SPEED_DOUBLE = 256, 128, 512
 
 
@@ -121,25 +137,38 @@ def _highest(bits, n):
     return None
 
 
+def ranked(keys):
+    """Rate keys of ``keys`` as a bit mask in rank order (bit r = RANK_KEYS[r])."""
+    return sum((keys >> k & 1) << r for r, k in enumerate(RANK_KEYS))
+
+
+def rate_length(rank, beat):
+    """Slice length of rate rank ``rank`` (0 = 1 bar .. 11 = 1/64)."""
+    triplet, sh = RANK_LEN[rank]
+    v = (beat * THIRD_MUL >> 16) if triplet else beat
+    v = v << sh if sh >= 0 else v >> -sh
+    return min(v, LEN_MAX)
+
+
 class CutKeysModel:
     """Reference of ``CutKeys``: ``step(keys, beat)`` per frame -> dict of the
     capture controls (active, retrig, mode, length, speed)."""
 
     def __init__(self):
         self.prev = 0
-        self.rate = 0           # selected rate key 0 .. 3
-        self.dbl = 0            # selected speed key: 0 F (half), 1 G (double)
+        self.rate = 0           # selected rate, as a rank 0 .. 11
+        self.dbl = 0            # selected speed key: 0 half, 1 double
         self.was_active = 0
-        self.code = (STUTTER, 4)
+        self.code = (STUTTER, NO_RATE)
 
     def step(self, keys, beat):
         rise = keys & ~self.prev
         self.prev = keys
-        rates = keys & RATE_MASK
-        if rise & RATE_MASK:
-            self.rate = _highest(rise & RATE_MASK, 4)
+        rates, rise_r = ranked(keys), ranked(rise)
+        if rise_r:
+            self.rate = _highest(rise_r, 12)
         elif rates and not rates >> self.rate & 1:
-            self.rate = _highest(rates, 4)
+            self.rate = _highest(rates, 12)
         half, dbl = keys >> KEY_HALF & 1, keys >> KEY_DOUBLE & 1
         if rise >> KEY_DOUBLE & 1:
             self.dbl = 1
@@ -151,20 +180,21 @@ class CutKeysModel:
             self.dbl = 1
         active = int(keys & ACT_MASK != 0)
         mode = REVERSE if keys >> KEY_REVERSE & 1 else STUTTER
-        code = (mode, self.rate if rates else 4)
-        retrig = int(active and self.was_active and (code != self.code or rise & RATE_MASK != 0))
+        code = (mode, self.rate if rates else NO_RATE)
+        retrig = int(active and self.was_active and (code != self.code or rise_r != 0))
         self.was_active, self.code = active, code
-        length = beat >> self.rate if rates else beat
+        length = rate_length(self.rate, beat) if rates else min(beat, LEN_MAX)
         speed = (SPEED_DOUBLE if self.dbl else SPEED_HALF) if (half or dbl) else SPEED_1X
         return dict(active=active, retrig=retrig, mode=mode, length=length, speed=speed)
 
 
 class CutKeys(wiring.Component):
     """Acting keys -> capture controls; see module docstring. Outputs are
-    registers, updated on ``tick``."""
+    registers, updated on ``tick``. ``third`` (beat / 3) is registered from
+    ``beat`` every cycle: the beat changes far slower than a frame."""
 
     tick: In(1)
-    keys: In(unsigned(12))
+    keys: In(unsigned(N_KEYS))
     beat: In(unsigned(LEN_BITS))
     active: Out(1)
     retrig: Out(1)
@@ -174,30 +204,33 @@ class CutKeys(wiring.Component):
 
     def elaborate(self, platform):
         m = Module()
-        prev = Signal(12)
-        rate = Signal(2)
+        prev = Signal(N_KEYS)
+        rate = Signal(4)
         dbl = Signal()
         was_active = Signal()
         code_mode = Signal()
-        code_len = Signal(3, init=4)
+        code_len = Signal(4, init=NO_RATE)
+        third = Signal(LEN_BITS)
+        m.d.sync += third.eq((self.beat * THIRD_MUL) >> 16)
 
         keys = self.keys
-        rise = Signal(12)
+        rise = Signal(N_KEYS)
         m.d.comb += rise.eq(keys & ~prev)
-        rates = Signal(4)
-        m.d.comb += rates.eq(keys[:4])
+        rates, rise_r = Signal(12), Signal(12)
+        m.d.comb += [rates.eq(Cat(keys[k] for k in RANK_KEYS)),
+                     rise_r.eq(Cat(rise[k] for k in RANK_KEYS))]
 
         def highest(bits):
-            out = Signal(2, name="hi_bit")
-            for k in range(4):           # later (higher) bits win
+            out = Signal(4, name="hi_bit")
+            for k in range(12):          # later (higher) bits win
                 with m.If(bits[k]):
                     m.d.comb += out.eq(k)
             return out
 
-        rate_n = Signal(2)
+        rate_n = Signal(4)
         m.d.comb += rate_n.eq(rate)
-        hi_rise, hi_held = highest(rise[:4]), highest(rates)
-        with m.If(rise[:4] != 0):
+        hi_rise, hi_held = highest(rise_r), highest(rates)
+        with m.If(rise_r != 0):
             m.d.comb += rate_n.eq(hi_rise)
         with m.Elif((rates != 0) & ~rates.bit_select(rate, 1)):
             m.d.comb += rate_n.eq(hi_held)
@@ -218,18 +251,28 @@ class CutKeys(wiring.Component):
         m.d.comb += active.eq((keys & ACT_MASK) != 0)
         mode = Signal()
         m.d.comb += mode.eq(keys[KEY_REVERSE])
-        clen = Signal(3)
-        m.d.comb += clen.eq(Mux(rates != 0, rate_n, 4))
+        clen = Signal(4)
+        m.d.comb += clen.eq(Mux(rates != 0, rate_n, NO_RATE))
         retrig = Signal()
         m.d.comb += retrig.eq(active & was_active &
-                              ((mode != code_mode) | (clen != code_len) | (rise[:4] != 0)))
+                              ((mode != code_mode) | (clen != code_len) | (rise_r != 0)))
+
+        # slice length of the selected rate (saturated to LEN_BITS)
+        wide = Signal(LEN_BITS + 2)
+        with m.Switch(rate_n):
+            for r, (triplet, sh) in enumerate(RANK_LEN):
+                with m.Case(r):
+                    v = third if triplet else self.beat
+                    m.d.comb += wide.eq(v << sh if sh >= 0 else v >> -sh)
+        rlen = Signal(LEN_BITS)
+        m.d.comb += rlen.eq(Mux(wide > LEN_MAX, LEN_MAX, wide))
 
         with m.If(self.tick):
             m.d.sync += [
                 prev.eq(keys), rate.eq(rate_n), dbl.eq(dbl_n),
                 was_active.eq(active), code_mode.eq(mode), code_len.eq(clen),
                 self.active.eq(active), self.retrig.eq(retrig), self.mode.eq(mode),
-                self.length.eq(Mux(rates != 0, self.beat >> rate_n, self.beat)),
+                self.length.eq(Mux(rates != 0, rlen, self.beat)),
                 self.speed.eq(Mux(half | dbl_k, Mux(dbl_n, SPEED_DOUBLE, SPEED_HALF), SPEED_1X)),
             ]
         return m

@@ -27,15 +27,15 @@ impl Cut {
         self.registers.midi_read().read().bits()
     }
 
-    /// Acting (held or latched) performance-octave keys (bit = note % 12),
-    /// MIDI clock running, capture buffer ready.
-    pub fn status(&mut self) -> (u16, bool, bool) {
+    /// Acting (held or latched) performance keys (bit = note - 12 * fx-octave,
+    /// 0..23), MIDI clock running, capture buffer ready.
+    pub fn status(&mut self) -> (u32, bool, bool) {
         let r = self.registers.status().read();
         (r.fx_keys().bits(), r.clock().bit(), r.ready().bit())
     }
 
-    /// Latched performance-octave keys (bit = note % 12; also in `status`).
-    pub fn fx_latch(&mut self) -> u16 {
+    /// Latched performance keys (bits as in `status`; also in `status`).
+    pub fn fx_latch(&mut self) -> u32 {
         self.registers.fx_latch().read().value().bits()
     }
 

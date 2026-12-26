@@ -13,8 +13,9 @@ Usage (from ``gateware/``)::
 ``--bpm 0`` estimates the tempo from the input (onset autocorrelation,
 80..160 BPM); the estimate also sets the free tempo, as if the module got
 MIDI clock at that tempo. Scenes (``SCENES``): lists of (start beat, length
-in beats, keys); keys are note names of the performance octave (``C`` ..
-``B``), all held for the step. ``--script`` takes the same as a text file,
+in beats, keys); keys are note names of the two performance octaves:
+``C`` .. ``B`` the lower (rates), ``C'`` .. ``B'`` the upper (``C'`` reverse,
+``D'`` half, ``E'`` double), all held for the step. ``--script`` takes the same as a text file,
 one step per line: ``<start> <beats> <key> [<key> ...]``.
 """
 
@@ -27,27 +28,31 @@ from top.tq_cut import wavio
 from top.tq_cut.core import CutModel
 
 FS = 48000
-NOTES = {"C": 0, "C#": 1, "D": 2, "D#": 3, "E": 4, "F": 5, "F#": 6, "G": 7,
-         "G#": 8, "A": 9, "A#": 10, "B": 11}
+_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+NOTES = {**{n: k for k, n in enumerate(_NAMES)}, **{n + "'": 12 + k for k, n in enumerate(_NAMES)}}
 
-# A tour of the v0.1 keys: one bar dry between steps (the buffer fills first).
+# A tour of the keys: one bar dry between steps (the buffer fills first).
 SCENES = {
     "tour": [
-        (4, 4, ["C"]),            # stutter 1/4
-        (12, 4, ["C#"]),          # 1/8
-        (20, 4, ["D"]),           # 1/16
-        (28, 4, ["D#"]),          # 1/32 roll
-        (36, 4, ["E"]),           # reverse (1 beat slices)
-        (44, 4, ["F"]),           # half speed
-        (52, 4, ["G"]),           # double speed
-        (60, 2, ["D", "E"]),      # reversed 1/16
-        (62, 2, ["D#", "G"]),     # 1/32 up an octave
-        (68, 4, ["C", "F"]),      # 1/4 at half speed
-        (76, 1, ["C"]), (77, 1, ["C#"]), (78, 1, ["D"]), (79, 1, ["D#"]),   # build-up
-        (84, 2, ["E", "F"]),      # reverse, half speed
+        (4, 4, ["E"]),            # stutter 1/4
+        (12, 4, ["F"]),           # 1/8
+        (20, 4, ["G"]),           # 1/16
+        (28, 4, ["A"]),           # 1/32 roll
+        (36, 4, ["C'"]),          # reverse (1 beat slices)
+        (44, 4, ["D'"]),          # half speed
+        (52, 4, ["E'"]),          # double speed
+        (60, 2, ["G", "C'"]),     # reversed 1/16
+        (62, 2, ["A", "E'"]),     # 1/32 up an octave
+        (68, 4, ["E", "D'"]),     # 1/4 at half speed
+        (76, 1, ["E"]), (77, 1, ["F"]), (78, 1, ["G"]), (79, 1, ["A"]),   # build-up
+        (84, 2, ["C'", "D'"]),    # reverse, half speed
+        (90, 8, ["C"]),           # 1 bar
+        (102, 4, ["D"]),          # 1/2
+        (110, 4, ["F#"]),         # 1/8 triplets
+        (118, 2, ["G#"]), (120, 2, ["A#"]), (122, 2, ["B"]),   # 1/16T, 1/32T, 1/64
     ],
     # quick rate changes while held: retrigger seams
-    "rolls": [(4 + 2 * k, 1, [["C", "C#", "D", "D#"][k % 4]]) for k in range(24)],
+    "rolls": [(4 + 2 * k, 1, [["E", "F", "G", "A"][k % 4]]) for k in range(24)],
 }
 
 

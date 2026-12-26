@@ -1,20 +1,28 @@
-//! Performance-octave names, key strip, tempo conversions.
+//! Performance keys (two octaves): names, key strip, tempo conversions.
 
 use crate::keys::*;
+use crate::options::Opts;
 
 #[test]
 fn built_keys_match_the_gateware_layout() {
-    // perf.py: C .. D# rates, E reverse, F half, G double; the rest not built
-    let built: Vec<usize> = (0..12).filter(|&k| key_action(k).is_some()).collect();
-    assert_eq!(built, vec![0, 1, 2, 3, 4, 5, 7]);
+    // perf.py: lower octave rates, upper C reverse, D half, E double; the rest not built
+    let built: Vec<usize> = (0..N_KEYS).filter(|&k| key_action(k).is_some()).collect();
+    let mut want: Vec<usize> = (0..12).collect();
+    want.extend([12, 14, 16]);
+    assert_eq!(built, want);
+    assert_eq!(key_action(4), Some("1/4"));
+    assert_eq!(key_action(1), Some("1/2T"));
+    assert_eq!(key_action(14), Some("half"));
+    assert_eq!(key_label(17), "(freeze)");
 }
 
 #[test]
 fn strip_lists_acting_keys_latched_in_brackets() {
-    let s = key_strip(1 << 2 | 1 << 4 | 1 << 6, 1 << 4, 44);
+    // G (1/16), upper C (reverse, latched), upper F (freeze: not built, skipped)
+    let s = key_strip(1 << 7 | 1 << 12 | 1 << 17, 1 << 12, 44);
     assert_eq!(s.as_str(), "1/16  [reverse]");
     assert_eq!(key_strip(0, 0, 44).as_str(), "");
-    let s = key_strip(0xFFF, 0, 12);
+    let s = key_strip(0xFF_FFFF, 0, 12);
     assert!(s.ends_with(" .."), "{s}");
 }
 
@@ -27,4 +35,12 @@ fn tempo_round_trip() {
     assert_eq!(status_text(true, true, 24000).as_str(), "midi 120.0 bpm");
     assert_eq!(status_text(false, true, 32000).as_str(), "free 90.0 bpm");
     assert_eq!(status_text(false, false, 0).as_str(), "starting");
+}
+
+#[test]
+fn key_names_span_two_octaves() {
+    let o = Opts::default();                    // fx-octave c2
+    assert_eq!(key_name(0, &o).as_str(), "C2");
+    assert_eq!(key_name(13, &o).as_str(), "C#3");
+    assert_eq!(key_name(23, &o).as_str(), "B3");
 }

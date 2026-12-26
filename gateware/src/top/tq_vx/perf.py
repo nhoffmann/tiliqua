@@ -45,21 +45,24 @@ PERIOD_BITS = 16               # samples per clock tick (>= 1.3 BPM ... fine)
 class PerfClock(wiring.Component):
     """MIDI clock follower. ``tick`` strobes once per audio sample; ``rt`` the
     MIDI realtime messages. ``period`` = samples between the last two clock
-    ticks, ``valid`` while clock is running."""
+    ticks, ``valid`` while clock is running. ``stb`` pulses for one cycle when
+    ``period`` holds a new measurement (the cycle after the tick)."""
 
     rt: In(stream.Signature(Status.RT))
     tick: In(1)
     period: Out(unsigned(PERIOD_BITS))
     valid: Out(1)
+    stb: Out(1)
 
     def elaborate(self, platform):
         m = Module()
         count = Signal(range(CLOCK_TIMEOUT + 1))
         seen = Signal(range(3))
         m.d.comb += [self.rt.ready.eq(1), self.valid.eq((seen == 2) & (count < CLOCK_TIMEOUT))]
+        m.d.sync += self.stb.eq(0)
         with m.If(self.rt.valid & (self.rt.payload == Status.RT.CLOCK)):
             with m.If(seen != 0):
-                m.d.sync += self.period.eq(count)
+                m.d.sync += [self.period.eq(count), self.stb.eq(1)]
             m.d.sync += [count.eq(0), seen.eq(Mux(seen == 2, 2, seen + 1))]
         with m.Elif(self.tick & (count != CLOCK_TIMEOUT)):
             m.d.sync += count.eq(count + 1)

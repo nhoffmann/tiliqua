@@ -167,6 +167,7 @@ class VxCore(wiring.Component):
             dt.cv.eq(self.i.payload[1].as_value().as_signed()),
             dt.midi_period.eq(pclk.period),
             dt.midi_valid.eq(pclk.valid),
+            dt.midi_stb.eq(pclk.stb),
         ]
         dly_t = Signal.like(regs["dly_time"], name="eff_dly_time")
         # registered (timing: MIDI clock follower -> dtime -> delay address was a critical path)

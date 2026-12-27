@@ -13,7 +13,7 @@
 //!   storage window behind the upstream system part (`split_window`), so wiping
 //!   the system settings keeps the presets. Keys: slot 0..15, `KEY_EDIT` = edit
 //!   buffer.
-//! - **Factory** (`factory.rs`): F1..F8, read-only, compiled into the firmware.
+//! - **Factory** (`factory.rs`): F1..F8 and G1..G8, read-only, compiled into the firmware.
 //! - **Edit buffer**: current sound + active location, saved automatically
 //!   `AUTOSAVE_MS` after the last edit and restored at boot.
 //! - **Control** (`PresetCtl`): load on bank / patch change, two-press write
@@ -71,8 +71,9 @@ macro_rules! sound_layout {
         $m!(octave: OctaveOpts [oct1, oct2, oct3, oct4, oct5]);
         $m!(vocoder: VocoderOpts [level, attack, release, shift, rotate, freeze, freeze_bands,
                                   mute_bands]);
-        $m!(mix: MixOpts [dry, vocoder, bass, bass_follow, saturate, push]);
-        $m!(delay: DelayOpts [time, feedback, level, freeze, send, in1, cv_min, cv_max, ratio]);
+        $m!(mix: MixOpts [dry, vocoder, bass, bass_follow, saturate, push, lofi]);
+        $m!(delay: DelayOpts [time, feedback, level, freeze, send, in1, cv_min, cv_max, ratio,
+                              slap_time, slap_level]);
     };
 }
 
@@ -216,7 +217,7 @@ pub fn sound_hash(o: &Opts) -> u32 {
 //
 // A location is `bank * 8 + patch` (`Loc`):
 //   0..15   USER A1..B8 (flash, store key = location)
-//   16..23  factory F1..F8 (firmware, read-only)
+//   16..31  factory F1..F8, G1..G8 (firmware, read-only; G added in v0.2)
 
 pub type Loc = u8;
 
@@ -240,7 +241,7 @@ pub fn factory_index(loc: Loc) -> Option<usize> {
 }
 
 /// MIDI bank select (CC 0) + program change -> location: bank 0 = USER,
-/// program 0-15 -> A1..B8; bank 1 = factory, program 0-7 -> F1..F8.
+/// program 0-15 -> A1..B8; bank 1 = factory, program 0-15 -> F1..G8.
 pub fn program_location(bank: u8, program: u8) -> Option<Loc> {
     match bank {
         0 if program < USER_SLOTS => Some(program),
@@ -275,13 +276,14 @@ pub fn user_location(loc: Loc) -> Loc {
     if is_user(loc) { loc } else { loc % BANK_SIZE }
 }
 
-/// Display name: `A1`..`B8`, `F1`..`F8`.
+/// Display name: `A1`..`B8`, `F1`..`G8`.
 pub fn slot_name(loc: Loc) -> heapless::String<4> {
     let mut s = heapless::String::new();
     let bank = match loc / BANK_SIZE {
         0 => 'A',
         1 => 'B',
-        _ => 'F',
+        2 => 'F',
+        _ => 'G',
     };
     write!(&mut s, "{}{}", bank, loc % BANK_SIZE + 1).ok();
     s

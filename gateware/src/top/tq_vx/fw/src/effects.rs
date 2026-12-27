@@ -22,9 +22,10 @@ pub const DRY_FALLBACK: u16 = 100;
 pub const RING_OUT_MAX: u16 = 90;
 
 /// Performance-octave keys (bit = note % 12) per effect, see `perf.py`.
-/// E F G# A act on the carrier, heard only through the vocoder (and the bass
-/// that plays its notes): switched off with the vocoder.
-const KEYS_VOCODER: i32 = 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 9;
+/// E F G G# act on the carrier, heard only through the vocoder (and the bass
+/// that plays its notes), A on the vocoder bands, A# on the voice after the
+/// vocoder: all switched off with the vocoder.
+const KEYS_VOCODER: i32 = 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 9 | 1 << 10;
 const KEYS_DELAY: i32 = 1 << 0 | 1 << 1 | 1 << 2 | 1 << 3;
 
 /// Effect a PERFORM switch stands for.
@@ -33,27 +34,29 @@ pub enum Fx { Gate, Comp, Vocoder, Delay, Body }
 
 /// Performance-octave key (note % 12) -> what it does while it acts (held or
 /// latched), and the effect it belongs to (`perf.py`, top.py help). Fixed
-/// layout (user, 2026-12-19). Free keys: `None`.
+/// layout (user, 2026-12-19; v0.2 2026-12-27: E / F octave switch, G whisper,
+/// A formant up, A# lo-fi). Free keys: `None`.
 pub fn key_action(k: usize) -> Option<(&'static str, Fx)> {
     match k {
         0 => Some(("delay freeze", Fx::Delay)),
         1 => Some(("delay throw", Fx::Delay)),
         2 => Some(("delay runaway", Fx::Delay)),
         3 => Some(("delay time / 2", Fx::Delay)),
-        4 => Some(("add octave above", Fx::Vocoder)),
-        5 => Some(("add octave below", Fx::Vocoder)),
+        4 => Some(("carrier octave up", Fx::Vocoder)),
+        5 => Some(("carrier octave down", Fx::Vocoder)),
         6 => Some(("vocoder freeze", Fx::Vocoder)),
-        7 => Some(("vocoder only", Fx::Vocoder)),
+        7 => Some(("whisper", Fx::Vocoder)),
         8 => Some(("chord hold", Fx::Vocoder)),
-        9 => Some(("carrier octave down", Fx::Vocoder)),
+        9 => Some(("formant up", Fx::Vocoder)),
+        10 => Some(("lo-fi voice", Fx::Vocoder)),
         11 => Some(("gate chop", Fx::Gate)),
         _ => None,
     }
 }
 
 /// Short names for the key strip at the bottom of every page.
-const KEY_SHORT: [&str; 12] = ["freeze", "throw", "runaway", "time/2", "add oct up", "add oct down",
-                               "voc frz", "voc only", "hold", "oct drop", "", "chop"];
+const KEY_SHORT: [&str; 12] = ["freeze", "throw", "runaway", "time/2", "oct up", "oct down",
+                               "voc frz", "whisper", "hold", "formant", "lo-fi", "chop"];
 
 /// The key strip: acting keys whose effect is on, latched ones in brackets,
 /// e.g. `throw  [hold]  chop`; cut with `..` beyond `max` characters. Empty
@@ -92,7 +95,7 @@ const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#",
 /// characters, shown in the column of the key's effect. Free keys: `None`.
 pub fn key_cell(k: usize) -> Option<(&'static str, &'static str, Fx)> {
     const LABEL: [&str; 12] = ["freeze", "throw", "runaway", "time/2", "oct up", "oct dn",
-                               "freeze", "only", "hold", "drop", "", "chop"];
+                               "freeze", "whispr", "hold", "fmt up", "lo-fi", "chop"];
     key_action(k).map(|(_, f)| (NOTE_NAMES[k % 12], LABEL[k % 12], f))
 }
 

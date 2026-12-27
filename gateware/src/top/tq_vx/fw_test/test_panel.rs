@@ -102,7 +102,7 @@ fn panel_stays_inside_the_round_screen() {
 #[test]
 fn panel_images() {
     let Ok(dir) = std::env::var("PANEL_OUT") else { return };
-    // keys acting: C (delay, switched off below), F (octave below), A (latched)
+    // keys acting: C (delay, switched off below), F (octave down), A (formant up, latched)
     let m = Meter { level: 1500, peak: 5200, open: true, keys: 1 | 1 << 5 | 1 << 9, latched: 1 << 9,
                     ..Default::default() };
     for (i, page) in Page::iter().enumerate().filter(|(_, p)| *p != Page::Help) {

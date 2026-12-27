@@ -229,7 +229,21 @@ class CutSoc(TiliquaSoc):
         # WARN: TiliquaSoc ends at 0x00000900
         self.cut_periph_base = 0x00001100
 
-        self.core = CutCore()
+        # TQCUT_SIM_HEADS=<n>[r|a]: PSRAM bandwidth experiment in the twin (phase 3),
+        # n extra read heads per channel, ``r`` = random delays, ``a`` = first
+        # head on the write pointer's cache line; TQCUT_SIM_CACHE=<words>: delay
+        # line cache size (capture.Capture)
+        heads = os.environ.get("TQCUT_SIM_HEADS", "")
+        cache = os.environ.get("TQCUT_SIM_CACHE", "")
+        cap_kw = {}
+        if heads:
+            cap_kw.update(extra_heads=int(heads.rstrip("ra")), extra_rand=heads.endswith("r"),
+                          extra_aligned=heads.endswith("a"))
+        if cache:
+            cap_kw.update(cache_words=int(cache))
+        if cap_kw:
+            print(f"tq_cut: PSRAM experiment, {cap_kw}")
+        self.core = CutCore(capture_kwargs=cap_kw)
         self.psram_periph.add_master(self.core.bus)       # capture buffers
         self.cut_periph = CutPeripheral()
         # parameter bus indices / defaults for the firmware (single source:
@@ -254,6 +268,11 @@ class CutSoc(TiliquaSoc):
         # the ADC FIFO write and DAC FIFO read happen here). The harness models
         # both FIFOs from it to count stalls (dropped / late samples).
         self.sim_codec_frm  = Signal()
+        # Simulation only: PSRAM bus taps (bandwidth, phase 3): the capture's
+        # bus (cyc, stb, ack, we) and the PSRAM's shared bus after the SoC
+        # arbiter (cyc, stb, ack, we; CPU + framebuffer + capture)
+        self.sim_bus_cut    = Signal(4)
+        self.sim_bus_all    = Signal(4)
 
         # now we can freeze the memory map
         self.finalize_csr_bridge()
@@ -321,6 +340,9 @@ class CutSoc(TiliquaSoc):
                 pmod0.o_cal.ready.eq(core.i.ready),
                 core.i.payload.as_value().eq(self.sim_audio_in),
                 self.sim_adc_stb.eq(pmod0.o_cal.valid & core.i.ready),
+                self.sim_bus_cut.eq(Cat(core.bus.cyc, core.bus.stb, core.bus.ack, core.bus.we)),
+                self.sim_bus_all.eq(Cat(self.psram_periph.shared_bus.cyc, self.psram_periph.shared_bus.stb,
+                                        self.psram_periph.shared_bus.ack, self.psram_periph.shared_bus.we)),
                 self.sim_codec_frm.eq(pmod0.i2stdm.strobe &
                                       (pmod0.i2stdm.channel == pmod0.i2stdm.N_CHANNELS - 1)),
             ]
@@ -369,6 +391,8 @@ def cut_sim_ports(fragment):
         "audio_in":  (fragment.sim_audio_in,  None),
         "adc_stb":   (fragment.sim_adc_stb,   None),
         "codec_frm": (fragment.sim_codec_frm, None),
+        "bus_cut":   (fragment.sim_bus_cut,   None),
+        "bus_all":   (fragment.sim_bus_all,   None),
     })
     return ports
 

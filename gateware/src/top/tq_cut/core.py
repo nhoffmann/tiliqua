@@ -52,12 +52,12 @@ class CutCore(wiring.Component):
     param: In(stream.Signature(ParamWrite))
     bus: Out(wishbone.Signature(addr_width=22, data_width=32, granularity=8, features={"bte", "cti"}))
 
-    def __init__(self, overrides=None, buf=BUF, midi_kwargs=None):
+    def __init__(self, overrides=None, buf=BUF, midi_kwargs=None, capture_kwargs=None):
         """``overrides``: {param name: initial value} instead of the default
         (renders / tests; the firmware writes every parameter at boot).
         ``buf``: ring buffer length per channel (tests: shorter)."""
         self.overrides = dict(overrides or {})
-        self.capture = Capture(buf=buf, base=CAPTURE_BASE, channels=2)
+        self.capture = Capture(buf=buf, base=CAPTURE_BASE, channels=2, **(capture_kwargs or {}))
         self.midi = CutMidi(**(midi_kwargs or {}))
         self.keys = CutKeys()
         self.clock = PerfClock()

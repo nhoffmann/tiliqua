@@ -274,19 +274,34 @@ class Capture(wiring.Component):
     speed: In(unsigned(11), init=DEFAULTS["speed"])
     ready: Out(1)
 
-    def __init__(self, buf=BUF, base=0x000000, channels=2, grain_bits=GRAIN_BITS):
+    def __init__(self, buf=BUF, base=0x000000, channels=2, grain_bits=GRAIN_BITS,
+                 extra_heads=0, extra_rand=False, extra_aligned=False, cache_words=None):
         """``base``: PSRAM byte offset of channel 0's ring buffer (``buf`` * 2
         bytes); channel c follows at ``base + c * buf * 2``. ``grain_bits``:
-        freeze grain (tests: shorter)."""
+        freeze grain (tests: shorter).
+
+        ``extra_heads`` / ``extra_rand``: PSRAM bandwidth experiment only (twin,
+        phase 3): every frame, ``extra_heads`` more reads per channel whose
+        results are thrown away. Fixed delays (each head reads on at 1x, as a
+        grain head would), or with ``extra_rand`` a fresh random delay every
+        frame (every read misses the cache: the worst case). ``extra_aligned``:
+        the first fixed head at a delay of 4096, on the write pointer's cache
+        line (direct-mapped, 128 samples: a conflict every frame).
+        ``cache_words``: the delay lines' cache size (32-bit words; stock 64)."""
         assert 1 <= channels <= 2
         assert R_BITS + 1 <= grain_bits
         self.gb = grain_bits
         self.size = buf
         self.channels = channels
+        ck = dict(cachesize_words=cache_words) if cache_words else None
         self.lines = [DelayLine(max_delay=buf, psram_backed=True, write_triggers_read=False,
-                                addr_width_o=22, base=base + c * buf * 2)
+                                addr_width_o=22, base=base + c * buf * 2, cache_kwargs=ck)
                       for c in range(channels)]
         self.taps = [(dl.add_tap(), dl.add_tap()) for dl in self.lines]
+        self.extra_heads = extra_heads
+        self.extra_rand = extra_rand
+        self.extra_aligned = extra_aligned
+        self.xtaps = [[dl.add_tap() for _ in range(extra_heads)] for dl in self.lines]
         super().__init__()
 
     def elaborate(self, platform):
@@ -448,6 +463,7 @@ class Capture(wiring.Component):
         pass_frame = lanes(list(x), "pass_lane")
         out_frame = lanes(list(y) + ([wet[k][:W] for k in range(nch)] if nch == 2 else []), "out_lane")
 
+        first_write = "XH_REQ0" if self.extra_heads else "WRITE0"
         with m.FSM():
             with m.State("IDLE"):
                 m.d.comb += self.i.ready.eq(1)
@@ -493,7 +509,7 @@ class Capture(wiring.Component):
                         m.d.sync += [e.eq(0), pos.eq(0)]
                         m.d.sync += [wet[c].eq(0) for c in range(nch)]
                         m.d.sync += [y[c].eq(x[c]) for c in range(nch)]
-                        m.next = "WRITE0"
+                        m.next = first_write
             for c in range(nch):
                 tap_a, tap_b = self.taps[c]
                 nxt = f"REQ_A{c + 1}" if c + 1 < nch else "ADVANCE"
@@ -590,7 +606,25 @@ class Capture(wiring.Component):
                 # slice about to leave the buffer: fade out, grab a fresh one
                 with m.If(en + off >= size):
                     m.d.sync += pend.eq(1)
-                m.next = "WRITE0"
+                m.next = first_write
+            # bandwidth experiment: extra reads, results unused
+            xh = [(c, k) for c in range(nch) for k in range(self.extra_heads)]
+            for j, (c, k) in enumerate(xh):
+                tap = self.xtaps[c][k]
+                nxt = f"XH_REQ{j + 1}" if j + 1 < len(xh) else "WRITE0"
+                if self.extra_rand:
+                    xd = Signal(unsigned(aw), name=f"xh_d{j}")
+                    m.d.comb += xd.eq(((lfsr ^ ((0x9E37 * (j + 1)) & 0xFFFF)) << 2) + 4096 + 64 * j)
+                else:
+                    xd = Const((4096 if self.extra_aligned else 4136) + 3001 * j, aw)
+                with m.State(f"XH_REQ{j}"):
+                    m.d.comb += [tap.i.valid.eq(1), tap.i.payload.eq(xd)]
+                    with m.If(tap.i.ready):
+                        m.next = f"XH_GET{j}"
+                with m.State(f"XH_GET{j}"):
+                    m.d.comb += tap.o.ready.eq(1)
+                    with m.If(tap.o.valid):
+                        m.next = nxt
             for c, dl in enumerate(self.lines):
                 with m.State(f"WRITE{c}"):
                     m.d.comb += [dl.i.valid.eq(1), dl.i.payload.as_value().eq(x[c])]

@@ -102,7 +102,7 @@ def run(out_wav, duration_ms, wav_in=None, midi=None, cv=None, binary=BINARY,
         # codec FIFO model: stall counters and margins (sim_cut.cpp)
         for line in text.splitlines():
             if line.startswith("sim_cut: ") and any(k in line for k in
-                    ("codec frames", "core time", "late outputs", "WARNING", "no stalls")):
+                    ("codec frames", "core time", "late outputs", "WARNING", "no stalls", "PSRAM", "capture ")):
                 print(line)
     return text
 

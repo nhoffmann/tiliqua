@@ -15,8 +15,9 @@ from amaranth.sim import Simulator
 
 from top.tq_cut import block_render
 from top.tq_cut.block_render import SimPSRAM
-from top.tq_cut.capture import (FREEZE, GRAIN, R, REVERSE, STUTTER, TAPE, TAPE_ONE, Capture,
-                                 CaptureModel, capture_model)
+from top.tq_cut.capture import (FREEZE, GRAIN, N_HEADS, PH_BITS, R, REVERSE, SLOT, STUTTER, TAPE,
+                                 TAPE_ONE, Capture, CaptureModel, capture_model, smear_base,
+                                 smear_win)
 
 MASK = 0xFFFF
 FS = 48000
@@ -238,6 +239,93 @@ class BlockTests(unittest.TestCase):
         got = run_block(x, sched, buf=1024, grain_bits=7)
         exp = capture_model(x, sched, buf=1024, grain_bits=7)
         self.assertTrue(np.array_equal(got, exp))
+
+    def test_block_matches_model_smear(self):
+        """Smear (short grains, small buffer): engage, speed / reverse live and
+        as a retrigger, grain clamp, release and re-engage, back to stutter."""
+        n = 4200
+        left = sine(n, f=700) + ramp_signal(n) // 8
+        x = stereo(left, -left // 3 + sine(n, f=170))
+        kw = dict(buf=2048, smear_min=64, smear_max=256)
+        sched = {0: dict(length=100, span=256), 1400: dict(active=1, smear=1),
+                 1900: dict(speed=512), 2100: dict(mode=REVERSE, retrig=1), 2105: dict(retrig=0),
+                 2400: dict(speed=128, length=40, retrig=1), 2405: dict(retrig=0),
+                 2800: dict(active=0), 3000: dict(active=1, length=900, speed=256, mode=STUTTER),
+                 3600: dict(smear=0, retrig=1), 3605: dict(retrig=0)}
+        got = run_block(x, sched, **kw)
+        exp = capture_model(x, sched, **kw)
+        self.assertTrue(np.array_equal(got, exp))
+
+
+class SmearTests(unittest.TestCase):
+    """Phase 3: granular smear (model)."""
+
+    def test_windows_sum_to_full_scale(self):
+        for ph in range(0, 1 << PH_BITS, 4099):
+            t = sum(smear_win((ph + (k << (PH_BITS - 2))) % (1 << PH_BITS)) for k in range(N_HEADS))
+            self.assertIn(t, (62, 63, 64))
+
+    def run_smear(self, x, E, n, **p):
+        m = CaptureModel(buf=1 << 17)
+        m.p.update(span=4 * 6000, length=1000, **p)
+        ys, starts = [], []
+        prev = None
+        for k in range(n):
+            yy, _ = m.step([int(v) for v in x[k]], **({E: dict(active=1, smear=1)}.get(k, {})))
+            ys.append(yy)
+            if k > E and prev is not None:
+                for c in range(2):
+                    for h in range(N_HEADS):
+                        if m.hd[c][h] != prev[c][h] + 0 and abs(m.hd[c][h] - prev[c][h]) > 512:
+                            starts.append((c, h, m.hd[c][h] >> 8))
+            prev = [list(r) for r in m.hd]
+        return np.array(ys), starts
+
+    def test_steady_level_and_grains_from_the_last_beat(self):
+        n, E = 60000, 20000
+        x = stereo(np.full(n, 10000), np.full(n, -6000))
+        y, starts = self.run_smear(x, E, n)
+        # a constant input stays constant (x 1.5 smear gain): windows sum to
+        # full scale, no tremolo
+        self.assertGreaterEqual(y[E + R:, 0].min(), 15000 * 62 // 64 - 2)
+        self.assertLessEqual(y[E + R:, 0].max(), 15000)
+        self.assertLessEqual(y[E + R:, 1].max(), -9000 * 62 // 64 + 2)
+        # new grains: about 4 per grain length per channel, within a beat
+        # (+ one grain) back, each head on its own cache slot
+        self.assertGreater(len(starts), 2 * 4 * (n - E) // 1000 * 9 // 10)
+        base = smear_base(1000)
+        for c, h, d in starts:
+            self.assertGreaterEqual(d, base)
+            self.assertLess(d, base + 6000 + 256)
+            self.assertEqual(d % 128, SLOT[h])
+
+    def test_channels_draw_their_own_grains(self):
+        n, E = 40000, 20000
+        rng = np.random.default_rng(3)
+        mono = rng.integers(-8000, 8000, n)
+        y, starts = self.run_smear(stereo(mono, mono), E, n)
+        self.assertTrue(np.array_equal(y[:E, 0], y[:E, 1]))
+        diff = np.abs(y[E + 2000:, 0] - y[E + 2000:, 1]).mean()
+        self.assertGreater(diff, 1000)
+        # each new grain: L and R start at different points (same frame, same head)
+        left = [(k, h, d) for k, (c, h, d) in enumerate(starts) if c == 0]
+        same = sum(starts[k + 1][2] == d for k, h, d in left)
+        self.assertGreater(len(left), 50)
+        self.assertLess(same, len(left) // 10)
+
+    def test_engage_starts_at_the_newest_grain(self):
+        # on engage every head sits one grain (+ margin) back, at its cache
+        # slot: the windowed sum of four delayed copies, at full level, no gap
+        n, E = 26000, 20000
+        x = stereo(sine(n, f=220), sine(n, f=330))
+        y, _ = self.run_smear(x, E, n)
+        tstep = (1 << 24) // 1000
+        for k in range(E + R, E + 240):
+            ph = ((k - E) * tstep) % (1 << PH_BITS)
+            exp = sum(int(x[k - ((smear_base(1000) | 127) + 1 + SLOT[h]), 0]) *
+                      smear_win((ph + (h << (PH_BITS - 2))) % (1 << PH_BITS)) for h in range(N_HEADS))
+            self.assertLessEqual(abs(int(y[k, 0]) - (exp * 3 >> 7)), 2)
+        self.assertGreater(np.abs(y[E + R:E + 240, 0]).max(), 5000)
 
 
 @unittest.skipUnless(shutil.which("verilator"), "verilator not installed")

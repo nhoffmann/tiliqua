@@ -98,8 +98,41 @@ GRAIN_BITS = 12
 GRAIN = 1 << GRAIN_BITS       # freeze grain: 4096 samples (85 ms)
 TAPE_ONE = 1 << 24            # tape speed 1x (Q24)
 LFSR_INIT, LFSR_TAPS = 0xACE1, 0xB400
+LFSR2_INIT = 0x1D2B           # channel 1's grain starts (smear)
+SMEAR_MIN, SMEAR_MAX = 512, 8192   # smear grain length (samples)
+N_HEADS = 4                   # smear grains per channel, a quarter grain apart
+PH_BITS = 24                  # smear grain phase (Q24 of a grain)
+SLOT = (20, 49, 78, 107)      # smear head k: start delay = SLOT[k] mod 128
 
-DEFAULTS = dict(active=0, retrig=0, mode=STUTTER, repeat=0, length=6000, span=24000, speed=256)
+DEFAULTS = dict(active=0, retrig=0, mode=STUTTER, repeat=0, smear=0, length=6000, span=24000,
+                speed=256)
+
+
+def smear_base(length):
+    """Smear grain starts at least this far back: one grain, plus the detuned
+    double-speed drift over it (``length >> 6``), plus room for ``d + 1``."""
+    return length + (length >> 6) + 8
+
+
+def smear_start(base, k):
+    """Head ``k``'s start delay at or past ``base``, at ``SLOT[k]`` mod 128:
+    the delay lines' cache is direct-mapped over 128 samples, so the heads
+    never share a cache line with the write pointer or with each other."""
+    return (base | 127) + 1 + SLOT[k]
+
+
+def smear_win(ph):
+    """Grain window, triangle 0 .. 32 .. 0 over the Q24 phase: 4 heads a
+    quarter grain apart sum to 64."""
+    full = 1 << PH_BITS
+    return min(ph, full - ph) >> (PH_BITS - 1 - (R_BITS - 1))
+
+
+DETUNE = (-1, 0, 1, 0)        # Q8 speed steps, from 2 random bits
+# Smear gain x 1.5 (+3.5 dB): grains from uncorrelated points add in power,
+# and 4 overlapping triangle windows lose 4.8 dB that way (renders: wet 5 dB
+# under dry). A steady tone (grains in phase) comes out at most 3.5 dB hotter;
+# the output saturates.
 
 
 def lfsr_next(v):
@@ -119,7 +152,9 @@ class CaptureModel:
     """Bit-exact reference; ``step(xs, **params)`` per frame (after ready),
     ``xs`` one sample per channel. Returns (ys, wets)."""
 
-    def __init__(self, buf=BUF, channels=2, grain_bits=GRAIN_BITS):
+    def __init__(self, buf=BUF, channels=2, grain_bits=GRAIN_BITS,
+                 smear_min=SMEAR_MIN, smear_max=SMEAR_MAX):
+        self.smin, self.smax = smear_min, smear_max
         self.size = buf
         self.channels = channels
         self.gb = grain_bits
@@ -142,6 +177,11 @@ class CaptureModel:
         self.sp = TAPE_ONE
         self.tstep = (1 << 24) // self.length
         self.lfsr = LFSR_INIT
+        self.lfsr2 = LFSR2_INIT
+        self.smear = 0
+        self.ph = 0
+        self.hd = [[0] * N_HEADS for _ in range(channels)]     # Q8 delays
+        self.dt = [[0] * N_HEADS for _ in range(channels)]
 
     def clamp_len(self, n):
         return min(max(n, MIN_LEN), self.size // 2)
@@ -150,7 +190,15 @@ class CaptureModel:
         self.e, self.pos, self.off = 0, 0, 0
         self.mode = p["mode"] & 3
         self.repeat = p["repeat"] & 1
+        self.smear = p["smear"] & 1
         self.length = self.clamp_len(p["length"])
+        if self.smear:
+            self.length = min(max(self.length, self.smin), self.smax)
+            base = smear_base(self.length)
+            self.ph = 0
+            for c in range(self.channels):
+                self.hd[c] = [smear_start(base, k) << 8 for k in range(N_HEADS)]
+                self.dt[c] = [0] * N_HEADS
         self.span = self.clamp_len(p["span"])
         self.sp = TAPE_ONE
         self.tstep = (1 << 24) // self.length
@@ -163,6 +211,7 @@ class CaptureModel:
         p.update(params)
         act, rt = int(bool(p["active"])), int(bool(p["retrig"]))
         self.lfsr = lfsr_next(self.lfsr)
+        self.lfsr2 = lfsr_next(self.lfsr2)
         engage = (act and not self.was_active) or (act and rt and not self.was_retrig)
         self.was_active, self.was_retrig = act, rt
         if engage:
@@ -186,7 +235,16 @@ class CaptureModel:
             L, mode = self.length, self.mode
             s = self.sp >> 16
             for c, x in enumerate(xs):
-                if mode == FREEZE:
+                if self.smear:
+                    acc = 0
+                    for k in range(N_HEADS):
+                        q = self.hd[c][k]
+                        a, b = self.read(c, q >> 8), self.read(c, (q >> 8) + 1)
+                        vk = a + (((b - a) * (q & 255)) >> 8)
+                        acc += vk * smear_win((self.ph + (k << (PH_BITS - 2))) % (1 << PH_BITS))
+                    v = (acc * 3) >> (R_BITS + 1)       # x 1.5: see SMEAR_GAIN
+                    w = min(R, self.e, self.fade)
+                elif mode == FREEZE:
                     G = self.grain
                     g1 = self.pos >> 8
                     g2 = (g1 + G // 2) & (G - 1)
@@ -207,6 +265,9 @@ class CaptureModel:
                     v = a + (((b - a) * (P & 255)) >> 8)
                 wets[c] = (v * w) >> R_BITS
                 ys[c] = _clamp(x + (((wets[c] - x) * self.mix) >> R_BITS))
+            if self.smear:
+                self._smear_advance(max(p["speed"], 1))
+                return self._write(xs, ys, wets)
             wrap = False
             if mode == FREEZE:
                 self.pos += 256
@@ -235,21 +296,47 @@ class CaptureModel:
                 self.pend = True
         else:
             self.e, self.pos = 0, 0
+        return self._write(xs, ys, wets)
 
+    def _write(self, xs, ys, wets):
         for c, x in enumerate(xs):
             self.buf[c][self.wr] = x
         self.wr = (self.wr + 1) % self.size
         return ys, wets
 
+    def _smear_advance(self, speed):
+        """Smear: heads move on (delay step ``256 -/+ head speed``, Q8), the
+        phase on by ``tstep``; a head whose window wraps starts a new grain
+        at a random point up to a beat (``span / 4``) back, per channel."""
+        self.e = min(self.e + 1, R)
+        rev = self.mode == REVERSE
+        for c in range(self.channels):
+            for k in range(N_HEADS):
+                sk = speed + self.dt[c][k]
+                self.hd[c][k] += 256 + sk if rev else 256 - sk
+        full = 1 << PH_BITS
+        self.ph = (self.ph + self.tstep) % full
+        for k in range(N_HEADS):
+            if (self.ph + (k << (PH_BITS - 2))) % full < self.tstep:
+                base = smear_base(self.length)
+                for c in range(self.channels):
+                    r = self.lfsr if c == 0 else self.lfsr2
+                    d0 = smear_start(base + (((self.span >> 2) * r) >> 16), k)
+                    self.hd[c][k] = d0 << 8
+                    self.dt[c][k] = DETUNE[r & 3]
+                break
 
-def capture_model(x, sched=None, buf=BUF, grain_bits=GRAIN_BITS, **params):
+
+def capture_model(x, sched=None, buf=BUF, grain_bits=GRAIN_BITS, smear_min=SMEAR_MIN,
+                  smear_max=SMEAR_MAX, **params):
     """``x``: (n, channels) array (or 1-D for one channel); ``sched``: {frame
     index: params} changes; ``params`` from frame 0. Returns (n, 2 *
     channels): outputs, then the windowed loop signals."""
     x = np.asarray(x)
     if x.ndim == 1:
         x = x[:, None]
-    m = CaptureModel(buf, channels=x.shape[1], grain_bits=grain_bits)
+    m = CaptureModel(buf, channels=x.shape[1], grain_bits=grain_bits, smear_min=smear_min,
+                     smear_max=smear_max)
     m.p.update(params)
     out = np.zeros((len(x), 2 * x.shape[1]), dtype=np.int64)
     for k, s in enumerate(x):
@@ -269,16 +356,19 @@ class Capture(wiring.Component):
     retrig: In(1, init=DEFAULTS["retrig"])
     mode: In(2, init=DEFAULTS["mode"])
     repeat: In(1, init=DEFAULTS["repeat"])
+    smear: In(1, init=DEFAULTS["smear"])
     length: In(unsigned(20), init=DEFAULTS["length"])
     span: In(unsigned(20), init=DEFAULTS["span"])
     speed: In(unsigned(11), init=DEFAULTS["speed"])
     ready: Out(1)
 
     def __init__(self, buf=BUF, base=0x000000, channels=2, grain_bits=GRAIN_BITS,
+                 smear_min=SMEAR_MIN, smear_max=SMEAR_MAX,
                  extra_heads=0, extra_rand=False, extra_aligned=False, cache_words=None):
         """``base``: PSRAM byte offset of channel 0's ring buffer (``buf`` * 2
         bytes); channel c follows at ``base + c * buf * 2``. ``grain_bits``:
-        freeze grain (tests: shorter).
+        freeze grain (tests: shorter). ``smear_min`` / ``smear_max``: smear
+        grain length clamp (tests: shorter).
 
         ``extra_heads`` / ``extra_rand``: PSRAM bandwidth experiment only (twin,
         phase 3): every frame, ``extra_heads`` more reads per channel whose
@@ -291,6 +381,7 @@ class Capture(wiring.Component):
         assert 1 <= channels <= 2
         assert R_BITS + 1 <= grain_bits
         self.gb = grain_bits
+        self.smin, self.smax = smear_min, smear_max
         self.size = buf
         self.channels = channels
         ck = dict(cachesize_words=cache_words) if cache_words else None
@@ -303,6 +394,31 @@ class Capture(wiring.Component):
         self.extra_aligned = extra_aligned
         self.xtaps = [[dl.add_tap() for _ in range(extra_heads)] for dl in self.lines]
         super().__init__()
+
+    def _smear_advance(self, m, hd, dt, nch, ph, tstep, speed_c, mode, e, kw):
+        """ADVANCE in smear mode (``CaptureModel._smear_advance``): heads move,
+        the phase moves on, ``kw`` = the head whose window wrapped (at most one
+        per frame: ``tstep`` < a quarter of the phase)."""
+        m.d.sync += e.eq(Mux(e >= R, R, e + 1))
+        rev = mode == REVERSE
+        for c in range(nch):
+            for k in range(N_HEADS):
+                sk = Signal(signed(13), name=f"sk{c}_{k}")
+                st = Signal(signed(14), name=f"st{c}_{k}")
+                m.d.comb += [sk.eq(speed_c + dt[c][k]), st.eq(Mux(rev, 256 + sk, 256 - sk))]
+                m.d.sync += hd[c][k].eq(hd[c][k] + st)
+        ph_n = Signal(PH_BITS)
+        m.d.comb += ph_n.eq(ph + tstep)
+        m.d.sync += ph.eq(ph_n)
+        self._wrapped = Signal(name="sm_wrapped")
+        wr_k = [Signal(name=f"sm_wrap{k}") for k in range(N_HEADS)]
+        for k in range(N_HEADS):
+            pk = Signal(PH_BITS, name=f"sm_ph{k}")
+            m.d.comb += [pk.eq(ph_n + (k << (PH_BITS - 2))), wr_k[k].eq(pk < tstep)]
+        m.d.comb += self._wrapped.eq(Cat(*wr_k).any())
+        for k in reversed(range(N_HEADS)):     # the lowest wins (only one can wrap)
+            with m.If(wr_k[k]):
+                m.d.sync += kw.eq(k)
 
     def elaborate(self, platform):
         m = Module()
@@ -340,6 +456,18 @@ class Capture(wiring.Component):
         sp = Signal(range(TAPE_ONE + 1), init=TAPE_ONE)        # tape speed, Q24
         tstep = Signal(18, init=(1 << 24) // init_len)
         lfsr = Signal(16, init=LFSR_INIT)
+        lfsr2 = Signal(16, init=LFSR2_INIT)
+        # smear: latched flag, grain phase, per channel / head Q8 delay + detune
+        sm = Signal()
+        ph = Signal(PH_BITS)
+        hw = aw + 8
+        hd = [[Signal(hw, name=f"hd{c}_{k}") for k in range(N_HEADS)] for c in range(nch)]
+        dt = [[Signal(signed(2), name=f"dt{c}_{k}") for k in range(N_HEADS)] for c in range(nch)]
+        hc = Signal(range(max(nch, 2)))     # head loop: channel, head
+        hk = Signal(range(N_HEADS))
+        last = Signal()
+        kw = Signal(range(N_HEADS))         # head whose grain wrapped this frame
+        acc_s = Signal(signed(36))
         wrap = Signal()
         en = Signal(range(size + half + GRAIN + 2 * R + 4))      # e + len + 2 + R
 
@@ -349,6 +477,22 @@ class Capture(wiring.Component):
             return c
 
         len_c, span_c = clamp_len(self.length), clamp_len(self.span)
+        # smear: grain length clamp (latched as ``length``) and grain starts
+        len_r = Signal(range(half + 1))
+        m.d.comb += len_r.eq(Mux(self.smear,
+                                 Mux(len_c < self.smin, self.smin, Mux(len_c > self.smax, self.smax, len_c)),
+                                 len_c))
+
+        def base_of(n):
+            v = Signal(range(half + (half >> 6) + 9), name="sm_base")
+            m.d.comb += v.eq(n + (n >> 6) + 8)
+            return v
+
+        def start_of(v, k):
+            # smear_start: (v | 127) + 1 + SLOT[k]
+            return ((v | 127) + 1 + k) << 8
+
+        base_in = base_of(len_r)
         speed_c = Signal(unsigned(11))
         m.d.comb += speed_c.eq(Mux(self.speed == 0, 1, self.speed))
 
@@ -362,7 +506,7 @@ class Capture(wiring.Component):
         div_r2 = Signal(21)
         m.d.comb += div_r2.eq(Cat(div_i == 24, div_r))
         with m.If(div_start):
-            m.d.sync += [div_busy.eq(1), div_i.eq(24), div_r.eq(0), div_q.eq(0), div_d.eq(len_c)]
+            m.d.sync += [div_busy.eq(1), div_i.eq(24), div_r.eq(0), div_q.eq(0), div_d.eq(len_r)]
         with m.Elif(div_busy):
             with m.If(div_r2 >= div_d):
                 m.d.sync += [div_r.eq(div_r2 - div_d), div_q.eq(Cat(1, div_q))]
@@ -395,8 +539,17 @@ class Capture(wiring.Component):
             m.d.comb += P.eq(pos + 256)
         d = Signal(unsigned(aw + 2))
         m.d.comb += d.eq(Mux(is_t, P >> 8, e + (P >> 8) + off))
+        # smear: the head being read (hc, hk), its window
+        hd_sel = Signal(hw)
+        m.d.comb += hd_sel.eq(Array(Array(hd[c]) for c in range(nch))[hc][hk])
         frac = Signal(unsigned(8))
-        m.d.comb += frac.eq(P[:8])
+        m.d.comb += frac.eq(Mux(sm, hd_sel[:8], P[:8]))
+        phk = Signal(PH_BITS)
+        m.d.comb += phk.eq(ph + (hk << (PH_BITS - 2)))
+        phr = Signal(PH_BITS + 1)
+        m.d.comb += phr.eq((1 << PH_BITS) - phk)
+        win = Signal(range(R // 2 + 1))
+        m.d.comb += win.eq(Mux(phk < phr, phk, phr) >> (PH_BITS - R_BITS))
 
         # freeze: two heads half a grain apart, triangle windows
         g1 = Signal(gb)
@@ -414,8 +567,8 @@ class Capture(wiring.Component):
         # ADVANCE and REP_*, at least a cycle (SYNC) before the reads
         addr_a = Signal(unsigned(aw + 2))
         addr_b = Signal(unsigned(aw + 2))
-        m.d.sync += [addr_a.eq(Mux(is_f, e + grain - g1, d)),
-                     addr_b.eq(Mux(is_f, e + grain - g2, d + 1))]
+        m.d.sync += [addr_a.eq(Mux(sm, hd_sel >> 8, Mux(is_f, e + grain - g1, d))),
+                     addr_b.eq(Mux(sm, (hd_sel >> 8) + 1, Mux(is_f, e + grain - g2, d + 1)))]
 
         oi = Signal(range(half + 1))
         m.d.comb += oi.eq(pos >> 8)
@@ -431,7 +584,7 @@ class Capture(wiring.Component):
         wft = Signal(range(R + 1))
         m.d.comb += wft.eq(Mux(fade < wt, fade, wt))
         w = Signal(range(R + 1))
-        m.d.comb += w.eq(Mux(is_f | is_t, wft, Mux(fade < w0, fade, w0)))
+        m.d.comb += w.eq(Mux(is_f | is_t | sm, wft, Mux(fade < w0, fade, w0)))
 
         # one shared multiplier (registered operands and product): interpolation
         # (freeze: the two heads), slice window, live / loop mix in turn, per
@@ -464,6 +617,7 @@ class Capture(wiring.Component):
         out_frame = lanes(list(y) + ([wet[k][:W] for k in range(nch)] if nch == 2 else []), "out_lane")
 
         first_write = "XH_REQ0" if self.extra_heads else "WRITE0"
+        base_r = base_of(length)
         with m.FSM():
             with m.State("IDLE"):
                 m.d.comb += self.i.ready.eq(1)
@@ -471,16 +625,23 @@ class Capture(wiring.Component):
                     m.d.sync += [x[c].eq(self.i.payload[c].as_value().as_signed()) for c in range(nch)]
                     m.next = "EDGE"
             with m.State("EDGE"):
+                m.d.sync += [hc.eq(0), hk.eq(0)]
                 with m.If(~ready):
                     m.d.sync += out.as_value().eq(pass_frame)
                     m.next = "SEND"
                 with m.Else():
-                    m.d.sync += [lfsr.eq((lfsr >> 1) ^ Mux(lfsr[0], LFSR_TAPS, 0)), act.eq(self.active)]
+                    m.d.sync += [lfsr.eq((lfsr >> 1) ^ Mux(lfsr[0], LFSR_TAPS, 0)),
+                                 lfsr2.eq((lfsr2 >> 1) ^ Mux(lfsr2[0], LFSR_TAPS, 0)),
+                                 act.eq(self.active)]
                     engage = Signal()
                     m.d.comb += engage.eq((self.active & ~was_active) |
                                           (self.active & self.retrig & ~was_retrig))
                     reset = [e.eq(0), pos.eq(0), off.eq(0), mode.eq(self.mode), repeat.eq(self.repeat),
-                             length.eq(len_c), span.eq(span_c), sp.eq(TAPE_ONE)]
+                             length.eq(len_r), span.eq(span_c), sp.eq(TAPE_ONE),
+                             sm.eq(self.smear), ph.eq(0)]
+                    reset += [hd[c][k].eq(start_of(base_in, SLOT[k])) for c in range(nch)
+                              for k in range(N_HEADS)]
+                    reset += [dt[c][k].eq(0) for c in range(nch) for k in range(N_HEADS)]
                     pend_now = Signal()
                     m.d.comb += pend_now.eq(pend | (engage & (mix != 0)))
                     with m.If(engage & (mix == 0)):
@@ -503,6 +664,7 @@ class Capture(wiring.Component):
             with m.State("SYNC"):
                 # taps address relative to the write pointer: previous writes done
                 with m.If(lines_ready):
+                    m.d.sync += [acc_s.eq(0), hc.eq(0), hk.eq(0)]
                     with m.If(mix != 0):
                         m.next = "REQ_A0"
                     with m.Else():
@@ -537,6 +699,21 @@ class Capture(wiring.Component):
                 with m.State(f"INT_MUL{c}"):
                     m.d.sync += pr.eq(ma * mb)
                     m.next = f"INT2_OP{c}"
+                    with m.If(sm):
+                        m.next = f"SM_OP{c}"
+                # smear: head (c, hk) interpolated, windowed, summed; 4 heads
+                with m.State(f"SM_OP{c}"):
+                    m.d.sync += [ma.eq(a + (pr >> 8)), mb.eq(win)]
+                    m.next = f"SM_MUL{c}"
+                with m.State(f"SM_MUL{c}"):
+                    # next head's address is registered during SM_ACC
+                    m.d.sync += [pr.eq(ma * mb), hk.eq(hk + 1), last.eq(hk == N_HEADS - 1)]
+                    m.next = f"SM_ACC{c}"
+                with m.State(f"SM_ACC{c}"):
+                    m.d.sync += acc_s.eq(acc_s + pr)
+                    m.next = f"REQ_A{c}"
+                    with m.If(last):
+                        m.next = f"WIN_OP{c}"
                 with m.State(f"INT2_OP{c}"):
                     m.d.sync += [acc.eq(pr), ma.eq(Mux(is_f, b, 0)), mb.eq(Mux(is_f, t2, 0))]
                     m.next = f"INT2_MUL{c}"
@@ -545,8 +722,11 @@ class Capture(wiring.Component):
                     m.next = f"WIN_OP{c}"
                 with m.State(f"WIN_OP{c}"):
                     v = Signal(signed(W + 2), name=f"v{c}")
-                    m.d.comb += v.eq(Mux(is_f, (acc + pr) >> R_BITS, a + (acc >> 8)))
-                    m.d.sync += [ma.eq(v), mb.eq(w)]
+                    m.d.comb += v.eq(Mux(sm, (acc_s + (acc_s << 1)) >> (R_BITS + 1),
+                                         Mux(is_f, (acc + pr) >> R_BITS, a + (acc >> 8))))
+                    m.d.sync += [ma.eq(v), mb.eq(w), acc_s.eq(0)]
+                    if c + 1 < nch:
+                        m.d.sync += hc.eq(c + 1)
                     m.next = f"WIN_MUL{c}"
                 with m.State(f"WIN_MUL{c}"):
                     m.d.sync += pr.eq(ma * mb)
@@ -566,7 +746,14 @@ class Capture(wiring.Component):
                     m.next = nxt
             with m.State("ADVANCE"):
                 # the tape step must be ready (division after a reset)
-                with m.If(~(is_t & div_busy)):
+                with m.If(sm):
+                    with m.If(~div_busy):
+                        self._smear_advance(m, hd, dt, nch, ph, tstep, speed_c, mode, e, kw)
+                        m.d.sync += [ma.eq(span >> 2), mb.eq(lfsr)]
+                        m.next = first_write
+                        with m.If(self._wrapped):
+                            m.next = "SMW_MUL0"
+                with m.Elif(~(is_t & div_busy)):
                     m.d.sync += [e.eq(e + 1), wrap.eq(0),
                                  ma.eq(Mux(span > length, (span - length) >> 3, 0)), mb.eq(lfsr)]
                     with m.If(is_f):
@@ -588,6 +775,24 @@ class Capture(wiring.Component):
                         with m.Else():
                             m.d.sync += pos.eq(pos_n)
                     m.next = "REP_MUL"
+            # smear: a new grain for head ``kw``, per channel (random start, detune)
+            for c in range(nch):
+                rnd = lfsr if c == 0 else lfsr2
+                with m.State(f"SMW_MUL{c}"):
+                    m.d.sync += pr.eq(ma * mb)
+                    m.next = f"SMW_SET{c}"
+                with m.State(f"SMW_SET{c}"):
+                    v = Signal(range(half + (half >> 6) + 9 + (1 << 16)), name=f"smw_v{c}")
+                    m.d.comb += v.eq(base_r + (pr >> 16))
+                    sl = Signal(7, name=f"smw_slot{c}")
+                    m.d.comb += sl.eq(Array(Const(k, 7) for k in SLOT)[kw])
+                    m.d.sync += [Array(hd[c])[kw].eq(start_of(v, sl)),
+                                 Array(dt[c])[kw].eq(Array(Const(t, signed(2)) for t in DETUNE)[rnd[:2]])]
+                    if c + 1 < nch:
+                        m.d.sync += [ma.eq(span >> 2), mb.eq(lfsr2)]
+                        m.next = f"SMW_MUL{c + 1}"
+                    else:
+                        m.next = first_write
             with m.State("REP_MUL"):
                 m.d.sync += [pr.eq(ma * mb), en.eq(e + Mux(is_f, grain, length) + 2 + R)]
                 m.next = "REP_CHK"

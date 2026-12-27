@@ -34,6 +34,11 @@ from top.tq_cut.midi_in import CutMidi
 from top.tq_cut.perf import LEN_BITS, CutKeys, CutKeysModel, PerfClock
 
 CAPTURE_BASE = 0x800000         # PSRAM byte offset (upper 8 MiB): 2 x 1 MiB
+# Silent frames sent once when the capture is ready, ahead of the stream: they
+# stay queued in the codec's DAC FIFO (depth 4), so every output has 2 more
+# frames (42 us) of slack against runs of slow frames (PSRAM waits behind the
+# framebuffer; twin, PLAN.md phase 3). Latency + 2 samples.
+PRIME_FRAMES = 2
 FREE_BEAT = 24000               # 120 BPM
 PARAM_BITS = 24
 
@@ -126,6 +131,7 @@ class CutCore(wiring.Component):
             cap.retrig.eq(keys.retrig),
             cap.mode.eq(keys.mode),
             cap.repeat.eq(keys.repeat),
+            cap.smear.eq(keys.smear),
             cap.length.eq(keys.length),
             cap.span.eq(keys.span),
             cap.speed.eq(keys.speed),
@@ -134,14 +140,24 @@ class CutCore(wiring.Component):
         # audio: input frame -> capture; keys update on the same handshake, the
         # capture reads its controls a cycle later
         wiring.connect(m, wiring.flipped(self.i), cap.i)
-        m.d.comb += [
-            self.o.valid.eq(cap.o.valid),
-            cap.o.ready.eq(self.o.ready),
-            self.o.payload.as_value().eq(Cat(cap.o.payload[0].as_value(),
-                                             cap.o.payload[1].as_value(),
-                                             cap.o.payload[0].as_value(),
-                                             cap.o.payload[1].as_value())),
-        ]
+        # DAC FIFO prime (PRIME_FRAMES): once the capture is ready, before its
+        # next output (between frames: the capture holds o.valid low)
+        prime = Signal(range(PRIME_FRAMES + 1), init=PRIME_FRAMES)
+        priming = Signal()
+        m.d.comb += priming.eq(cap.ready & (prime != 0) & ~cap.o.valid)
+        with m.If(priming):
+            m.d.comb += self.o.valid.eq(1)
+            with m.If(self.o.ready):
+                m.d.sync += prime.eq(prime - 1)
+        with m.Else():
+            m.d.comb += [
+                self.o.valid.eq(cap.o.valid),
+                cap.o.ready.eq(self.o.ready),
+                self.o.payload.as_value().eq(Cat(cap.o.payload[0].as_value(),
+                                                 cap.o.payload[1].as_value(),
+                                                 cap.o.payload[0].as_value(),
+                                                 cap.o.payload[1].as_value())),
+            ]
 
         # PSRAM: both capture lines (arbitrated inside the capture block)
         wiring.connect(m, cap.bus, wiring.flipped(self.bus))

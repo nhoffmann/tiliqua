@@ -39,7 +39,9 @@ off). A rate key (lower octave) sets the slice, upper C / D / E change
 how it plays; a modifier alone loops 1 beat. Freeze holds an 85 ms
 grain; tape stop slows to a halt over 1 beat (or the rate key's length)
 and spins back up on release; beat repeat plays random 1/16 slices (or
-the rate key's) of the last bar.
+the rate key's) of the last bar; smear turns the last beat into a
+cloud of 4 overlapping grains per channel (1/32 grains, or the rate
+key's), slightly detuned, L and R apart.
 
     .. code-block:: text
 
@@ -47,7 +49,7 @@ the rate key's) of the last bar.
         C   1 bar   C#  1/2T      C   reverse     F   freeze
         D   1/2     D#  1/4T      D   half speed  G   tape stop
         E   1/4                   E   double      A   beat repeat
-        F   1/8     F#  1/8T                      B   (granular, later)
+        F   1/8     F#  1/8T                      B   smear
         G   1/16    G#  1/16T
         A   1/32    A#  1/32T
         B   1/64

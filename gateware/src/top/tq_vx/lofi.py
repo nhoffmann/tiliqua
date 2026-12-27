@@ -17,8 +17,8 @@ extra fraction bits):
    ``l2 += (l1 - l2) >> LP_SHIFT`` (``LP_SHIFT`` = 2: ~2.2 kHz).
 3. ``wet = crush(clamp((l2 >> FRAC) << DRIVE))``: x4 drive into a hard clip,
    then the low ``CRUSH_BITS`` bits cleared (8-bit).
-4. Crossfade gain ``g`` slews (64 samples, as ``slap.py``) toward 1.0 while
-   ``on``, else toward 0: ``y = x + (((wet - x) * g) >> 15)``.
+4. Crossfade: a linear ramp ``g`` counts up to ``RAMP`` (64 samples, 1.3 ms)
+   while ``on``, down to 0 otherwise: ``y = x + (((wet - x) * g) >> RAMP_BITS)``.
 
 The filters always run, so switching on starts from a settled state.
 
@@ -35,14 +35,13 @@ from amaranth.lib.wiring import In, Out
 from tiliqua.dsp import ASQ
 
 LO, HI = -(1 << 15), (1 << 15) - 1
-ONE = 1 << 15
 FRAC = 8
 HP_SHIFT = 5
 LP_SHIFT = 2
 DRIVE = 2
 CRUSH_BITS = 8
-SLEW_SHIFT = 6
-SLEW_FRAC = 6
+RAMP_BITS = 6
+RAMP = 1 << RAMP_BITS
 SW = 16 + FRAC + 3               # filter state width (signed)
 
 DEFAULTS = dict(on=0)
@@ -50,13 +49,6 @@ DEFAULTS = dict(on=0)
 
 def _clamp(v):
     return min(max(v, LO), HI)
-
-
-def _slew(acc, target):
-    diff = (target << SLEW_FRAC) - acc
-    if diff > 0:
-        return acc + ((diff + (1 << SLEW_SHIFT) - 1) >> SLEW_SHIFT)
-    return acc + (diff >> SLEW_SHIFT)
 
 
 def _crush(v):
@@ -82,9 +74,11 @@ class LofiModel:
         self.l1 += (b - self.l1) >> LP_SHIFT
         self.l2 += (self.l1 - self.l2) >> LP_SHIFT
         wet = _crush(_clamp((self.l2 >> FRAC) << DRIVE))
-        self.g = _slew(self.g, ONE if p["on"] else 0)
-        g = self.g >> SLEW_FRAC
-        y = _clamp(x + (((wet - x) * g) >> 15))
+        if p["on"]:
+            self.g = min(self.g + 1, RAMP)
+        else:
+            self.g = max(self.g - 1, 0)
+        y = _clamp(x + (((wet - x) * self.g) >> RAMP_BITS))
         return y, wet
 
 
@@ -107,65 +101,56 @@ class Lofi(wiring.Component):
     def elaborate(self, platform):
         m = Module()
         x = Signal(signed(16))
-        h1, h2, l1, l2 = (Signal(signed(SW), name=n) for n in ("h1", "h2", "l1", "l2"))
-        a = Signal(signed(SW))
-        b = Signal(signed(SW))
         wet = Signal(signed(16))
-        g = Signal(16 + SLEW_FRAC + 1)
-        prod = Signal(signed(36))
+        g = Signal(range(RAMP + 1))
+        prod = Signal(signed(17 + RAMP_BITS + 2))
         y = Signal(signed(16))
 
-        # comb chain of the filter updates (each from the registered states)
-        X = Signal(signed(SW))
-        h1n, h2n, l1n, l2n = (Signal(signed(SW), name=n + "n") for n in ("h1", "h2", "l1", "l2"))
-        an, bn = Signal(signed(SW)), Signal(signed(SW))
-        m.d.comb += [
-            X.eq(x << FRAC),
-            h1n.eq(h1 + ((X - h1) >> HP_SHIFT)),
-            an.eq(X - h1n),
-            h2n.eq(h2 + ((an - h2) >> HP_SHIFT)),
-            bn.eq(an - h2n),
-        ]
-        m.d.comb += [
-            l1n.eq(l1 + ((b - l1) >> LP_SHIFT)),
-            l2n.eq(l2 + ((l1n - l2) >> LP_SHIFT)),
-        ]
+        # One one-pole unit, run four times per sample (h1, h2, l1, l2): the
+        # states are updated in turn, ``cur`` carries the section's input
+        # (X, a, b, l1'). High-pass sections pass on ``cur - s'``, low-pass
+        # sections ``s'``. Same arithmetic as the model, one adder chain
+        # instead of four (2026-12-27 LUT pass).
+        # states rotate: st[0] is the section being updated, the new value goes
+        # to st[3], so after four steps every state is back in its place
+        st = [Signal(signed(SW), name=n) for n in ("h1", "h2", "l1", "l2")]
+        k = Signal(range(4))
+        cur = Signal(signed(SW))
+        s = st[0]
+        hp = Signal()
+        m.d.comb += hp.eq(~k[1])
+        dlt = Signal(signed(SW))
+        m.d.comb += dlt.eq(cur - s)
+        snew = Signal(signed(SW))
+        m.d.comb += snew.eq(s + Mux(hp, dlt >> HP_SHIFT, dlt >> LP_SHIFT))
+
         drv = Signal(signed(SW))
-        m.d.comb += drv.eq((l2n >> FRAC) << DRIVE)
+        m.d.comb += drv.eq((snew >> FRAC) << DRIVE)
         clipped = Signal(signed(16))
         m.d.comb += clipped.eq(Mux(drv > HI, HI, Mux(drv < LO, LO, drv)))
 
-        target = Signal(16)
-        m.d.comb += target.eq(Mux(self.on, ONE, 0))
-        diff = Signal(signed(16 + SLEW_FRAC + 2))
-        m.d.comb += diff.eq((target << SLEW_FRAC) - g)
         g_next = Signal.like(g)
-        with m.If(diff > 0):
-            m.d.comb += g_next.eq(g + ((diff + (1 << SLEW_SHIFT) - 1) >> SLEW_SHIFT))
-        with m.Else():
-            m.d.comb += g_next.eq(g + (diff >> SLEW_SHIFT))
-        gi = Signal(16)
-        m.d.comb += gi.eq(g >> SLEW_FRAC)
+        m.d.comb += g_next.eq(Mux(self.on, Mux(g == RAMP, g, g + 1), Mux(g == 0, g, g - 1)))
         d = Signal(signed(17))
         m.d.comb += d.eq(wet - x)
         sum_ = Signal(signed(18))
-        m.d.comb += sum_.eq(x + (prod >> 15))
+        m.d.comb += sum_.eq(x + (prod >> RAMP_BITS))
 
         with m.FSM():
             with m.State("IDLE"):
                 m.d.comb += self.i.ready.eq(1)
                 with m.If(self.i.valid):
-                    m.d.sync += x.eq(self.i.payload[0].as_value().as_signed())
-                    m.next = "HP"
-            with m.State("HP"):
-                m.d.sync += [h1.eq(h1n), h2.eq(h2n), a.eq(an), b.eq(bn), g.eq(g_next)]
-                m.next = "LP"
-            with m.State("LP"):
-                m.d.sync += [l1.eq(l1n), l2.eq(l2n),
-                             wet.eq(clipped & ~((1 << CRUSH_BITS) - 1))]
-                m.next = "MUL"
+                    xi = self.i.payload[0].as_value().as_signed()
+                    m.d.sync += [x.eq(xi), cur.eq(xi << FRAC), k.eq(0), g.eq(g_next)]
+                    m.next = "FILT"
+            with m.State("FILT"):
+                m.d.sync += [st[0].eq(st[1]), st[1].eq(st[2]), st[2].eq(st[3]), st[3].eq(snew),
+                             cur.eq(Mux(hp, cur - snew, snew)), k.eq(k + 1)]
+                with m.If(k == 3):
+                    m.d.sync += wet.eq(clipped & ~((1 << CRUSH_BITS) - 1))
+                    m.next = "MUL"
             with m.State("MUL"):
-                m.d.sync += prod.eq(d * gi)
+                m.d.sync += prod.eq(d * g)
                 m.next = "Y"
             with m.State("Y"):
                 m.d.sync += y.eq(Mux(sum_ > HI, HI, Mux(sum_ < LO, LO, sum_)))

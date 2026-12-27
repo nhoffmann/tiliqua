@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: CERN-OHL-S-2.0
 """Stereo capture buffer (``top/tq_cut/capture.py``): stutter / reverse /
-speed / retrigger behaviour of the model per channel, Amaranth block (+ PSRAM
+speed / retrigger and freeze / tape stop / beat repeat behaviour of the
+model per channel, Amaranth block (+ PSRAM
 model) == model, Verilator render == model. Adapted from
 ``test_tq_vx_capture.py``."""
 
@@ -14,7 +15,8 @@ from amaranth.sim import Simulator
 
 from top.tq_cut import block_render
 from top.tq_cut.block_render import SimPSRAM
-from top.tq_cut.capture import R, Capture, CaptureModel, capture_model
+from top.tq_cut.capture import (FREEZE, GRAIN, R, REVERSE, STUTTER, TAPE, TAPE_ONE, Capture,
+                                 CaptureModel, capture_model)
 
 MASK = 0xFFFF
 FS = 48000
@@ -106,9 +108,78 @@ class ModelTests(unittest.TestCase):
         self.assertGreater(np.abs(y[5000:5600, 2]).max(), 1000)
 
 
-def run_block(x, sched, buf=512):
+class EffectTests(unittest.TestCase):
+    """Phase 2: freeze, tape stop, beat repeat (model)."""
+
+    def test_freeze_holds_a_steady_grain(self):
+        n, E = 30000, 10000
+        x = stereo(np.full(n, 10000), sine(n))
+        y = capture_model(x, {E: dict(active=1, mode=FREEZE)}, buf=1 << 15)
+        dc = y[E + R:, 2]
+        # the two triangle windows sum to 63 / 64 of full scale: no tremolo
+        self.assertGreaterEqual(dc.min(), 10000 * 63 // 64 - 1)
+        self.assertLessEqual(dc.max(), 10000)
+        # it repeats with the grain period, from the grain before the engage
+        k = E + GRAIN
+        self.assertTrue(np.array_equal(y[k:k + GRAIN, 3], y[k + GRAIN:k + 2 * GRAIN, 3]))
+        self.assertGreater(np.abs(y[k:k + GRAIN, 3]).max(), 4000)
+
+    def test_tape_stop_slows_to_silence_and_spins_up_on_release(self):
+        n, E, L, U = 12000, 3000, 2000, 7000
+        x = stereo(sine(n), sine(n, f=550))
+        m = CaptureModel(buf=1 << 14)
+        m.p.update(length=L, mode=TAPE)
+        ys, wets, sps = [], [], []
+        for k in range(n):
+            p = {E: dict(active=1), U: dict(active=0)}.get(k, {})
+            yy, ww = m.step([int(v) for v in x[k]], **p)
+            ys.append(yy), wets.append(ww), sps.append(m.sp)
+        ys, wets = np.array(ys), np.array(wets)
+        # starts at the live signal (one sample behind), at full speed, fading in
+        self.assertEqual(wets[E, 0], 0)
+        self.assertEqual(wets[E + 1, 0], (x[E, 0] * 1) >> 6)
+        # stopped after the stop length, then silent until the release
+        stop = E + int(np.argmax(np.array(sps[E:]) == 0))
+        self.assertLessEqual(abs(stop - (E + L)), 2)
+        self.assertTrue(np.all(wets[stop + 1:U, :] == 0))
+        # release: spins up in a quarter of the stop time, then back to live
+        up = U + int(np.argmax(np.array(sps[U:]) == TAPE_ONE))
+        self.assertLessEqual(abs(up - (U + L // 4)), 2)
+        self.assertGreater(np.abs(wets[up - 100:up, 0]).max(), 4000)
+        self.assertTrue(np.array_equal(ys[up + R + 2:], x[up + R + 2:]))
+
+    def test_beat_repeat_picks_slices_of_the_last_bar(self):
+        n, E, L, S = 15000, 8000, 300, 2400
+        x = lr_ramps(n)
+        y = capture_model(x, {E: dict(active=1, repeat=1)}, buf=1 << 14, length=L, span=S)
+        starts = []
+        for j in range(20):
+            a, b = E + j * L + R, E + (j + 1) * L - R
+            seg = y[a:b, 2]
+            self.assertTrue(np.all(np.diff(seg) == 1), j)          # a clean 1x slice
+            self.assertTrue(np.array_equal(y[a:b, 3], -seg - 1), j)  # both sides alike
+            self.assertGreaterEqual(seg.min(), E - S - L)
+            self.assertLess(seg.max(), E)
+            starts.append(int(seg[0]))
+        self.assertEqual(starts[0], E - L + R)                       # the first is the latest
+        self.assertGreater(len(set(starts)), 10)                     # then random ones
+
+    def test_effects_stay_in_the_buffer(self):
+        """Holding each effect for several buffer lengths: fresh slices are
+        grabbed (faded) instead of reading past the buffer."""
+        n = 20000
+        x = stereo(sine(n), sine(n, f=440))
+        for mode, extra in ((FREEZE, {}), (TAPE, {}), (STUTTER, dict(repeat=1, span=1500)),
+                            (REVERSE, dict(repeat=1, span=1500))):
+            y = capture_model(x, {200: dict(active=1, mode=mode, **extra)}, buf=4096,
+                              grain_bits=8, length=700)
+            slope = np.abs(np.diff(x[:, 0])).max()
+            self.assertLessEqual(np.abs(np.diff(y[:, 0])).max(), slope + 2 * 8000 // R + 2, mode)
+
+
+def run_block(x, sched, buf=512, **kwargs):
     top = Module()
-    top.submodules.dut = dut = Capture(buf=buf)
+    top.submodules.dut = dut = Capture(buf=buf, **kwargs)
     top.submodules.psram = psram = SimPSRAM(storage_words=1 << 12)
     wiring.connect(top, dut.bus, psram.bus)
     out = []
@@ -151,6 +222,21 @@ class BlockTests(unittest.TestCase):
                  1000: dict(active=0), 1100: dict(active=1, speed=0)}
         got = run_block(x, sched)
         exp = capture_model(x, sched, buf=512)
+        self.assertTrue(np.array_equal(got, exp))
+
+    def test_block_matches_model_effects(self):
+        """Freeze (short grain), tape stop with release spin-up, beat repeat
+        with modifiers, mode changes as retriggers, buffer-end regrabs."""
+        n = 4000
+        left = sine(n, f=700) + ramp_signal(n) // 8
+        x = stereo(left, -left // 3 + sine(n, f=170))
+        sched = {0: dict(length=150, span=400), 300: dict(active=1, mode=FREEZE),
+                 900: dict(retrig=1, mode=TAPE, length=300), 910: dict(retrig=0),
+                 1400: dict(active=0), 1700: dict(active=1, mode=STUTTER, repeat=1, length=90),
+                 2300: dict(speed=512), 2600: dict(mode=REVERSE, retrig=1), 2610: dict(retrig=0, speed=128),
+                 3100: dict(active=0), 3300: dict(active=1, mode=TAPE, repeat=0, length=2000)}
+        got = run_block(x, sched, buf=1024, grain_bits=7)
+        exp = capture_model(x, sched, buf=1024, grain_bits=7)
         self.assertTrue(np.array_equal(got, exp))
 
 

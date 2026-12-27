@@ -51,6 +51,17 @@ SCENES = {
         (110, 4, ["F#"]),         # 1/8 triplets
         (118, 2, ["G#"]), (120, 2, ["A#"]), (122, 2, ["B"]),   # 1/16T, 1/32T, 1/64
     ],
+    # phase 2: freeze, tape stop, beat repeat (fits 30 s at up to 128 bpm)
+    "effects": [
+        (4, 4, ["F'"]),               # freeze
+        (10, 3, ["G'"]),              # tape stop over 1 beat, spin-up on release
+        (16, 8, ["A'"]),              # beat repeat, 1/16 slices
+        (26, 4, ["E", "A'"]),         # beat repeat, 1/4 slices
+        (32, 4, ["G", "A'", "C'"]),   # reversed 1/16 repeats
+        (38, 6, ["C", "G'"]),         # 1-bar tape stop
+        (48, 4, ["A'", "E'"]),        # repeats an octave up
+        (54, 2, ["A'"]), (56, 2, ["A'", "F'"]),   # repeat, then freeze pressed over it (last wins)
+    ],
     # quick rate changes while held: retrigger seams
     "rolls": [(4 + 2 * k, 1, [["E", "F", "G", "A"][k % 4]]) for k in range(24)],
 }

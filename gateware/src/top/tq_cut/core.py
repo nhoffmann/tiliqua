@@ -125,7 +125,9 @@ class CutCore(wiring.Component):
             cap.active.eq(keys.active),
             cap.retrig.eq(keys.retrig),
             cap.mode.eq(keys.mode),
+            cap.repeat.eq(keys.repeat),
             cap.length.eq(keys.length),
+            cap.span.eq(keys.span),
             cap.speed.eq(keys.speed),
         ]
 

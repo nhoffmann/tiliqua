@@ -36,14 +36,17 @@ side). Slice lengths follow MIDI clock (TRS MIDI in), else CUT tempo.
 Performance keys, two octaves (MIDI page fx-octave = the lower one,
 default C2..B3): hold = active while held, tap = latch on (tap again =
 off). A rate key (lower octave) sets the slice, upper C / D / E change
-how it plays; a modifier alone loops 1 beat.
+how it plays; a modifier alone loops 1 beat. Freeze holds an 85 ms
+grain; tape stop slows to a halt over 1 beat (or the rate key's length)
+and spins back up on release; beat repeat plays random 1/16 slices (or
+the rate key's) of the last bar.
 
     .. code-block:: text
 
         lower: rates              upper: play
-        C   1 bar   C#  1/2T      C   reverse     F   (freeze, later)
-        D   1/2     D#  1/4T      D   half speed  G   (tape stop, later)
-        E   1/4                   E   double      A   (beat repeat, later)
+        C   1 bar   C#  1/2T      C   reverse     F   freeze
+        D   1/2     D#  1/4T      D   half speed  G   tape stop
+        E   1/4                   E   double      A   beat repeat
         F   1/8     F#  1/8T                      B   (granular, later)
         G   1/16    G#  1/16T
         A   1/32    A#  1/32T

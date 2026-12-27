@@ -5,21 +5,23 @@ use crate::options::Opts;
 
 #[test]
 fn built_keys_match_the_gateware_layout() {
-    // perf.py: lower octave rates, upper C reverse, D half, E double; the rest not built
+    // perf.py: lower octave rates, upper C reverse, D half, E double, F freeze,
+    // G tape stop, A beat repeat; the rest not built
     let built: Vec<usize> = (0..N_KEYS).filter(|&k| key_action(k).is_some()).collect();
     let mut want: Vec<usize> = (0..12).collect();
-    want.extend([12, 14, 16]);
+    want.extend([12, 14, 16, 17, 19, 21]);
     assert_eq!(built, want);
     assert_eq!(key_action(4), Some("1/4"));
     assert_eq!(key_action(1), Some("1/2T"));
     assert_eq!(key_action(14), Some("half"));
-    assert_eq!(key_label(17), "(freeze)");
+    assert_eq!(key_label(17), "freeze");
+    assert_eq!(key_label(23), "(granular)");
 }
 
 #[test]
 fn strip_lists_acting_keys_latched_in_brackets() {
-    // G (1/16), upper C (reverse, latched), upper F (freeze: not built, skipped)
-    let s = key_strip(1 << 7 | 1 << 12 | 1 << 17, 1 << 12, 44);
+    // G (1/16), upper C (reverse, latched), upper B (granular: not built, skipped)
+    let s = key_strip(1 << 7 | 1 << 12 | 1 << 23, 1 << 12, 44);
     assert_eq!(s.as_str(), "1/16  [reverse]");
     assert_eq!(key_strip(0, 0, 44).as_str(), "");
     let s = key_strip(0xFF_FFFF, 0, 12);

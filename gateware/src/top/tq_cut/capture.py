@@ -1,46 +1,73 @@
 # SPDX-License-Identifier: CERN-OHL-S-2.0
 """
 Stereo capture buffer for stutter / reverse / half / double speed (TQ-CUT
-PLAN.md, phase 1). Copied from ``top/tq_vx/capture.py`` (mono, 2026-12-05)
-and made N-channel: every channel has its own PSRAM ring buffer, all channels
-share one control state (slice position, ramps, fades), so they stay
-sample-locked.
+PLAN.md, phase 1) and freeze / tape stop / beat repeat (phase 2). Copied
+from ``top/tq_vx/capture.py`` (mono, 2026-12-05) and made N-channel: every
+channel has its own PSRAM ring buffer, all channels share one control state
+(slice position, ramps, fades), so they stay sample-locked.
 
 Each input channel is recorded continuously into its ring buffer (stock
 ``DelayLine``, ``BUF`` = 2**19 samples = 10.9 s per channel). While
-``active``, a slice of the last ``length`` samples before the engage point
-plays instead of the live input:
+``active``, the buffer plays instead of the live input, after ``mode``:
 
-- ``mode`` 0 stutter: the slice loops forward; 1 reverse: it loops backwards.
-- ``speed`` (Q8: 256 = 1x, 1 .. 2047 = 1/256x .. 8x): playback rate, linear
-  interpolation between neighbouring samples; live (sweepable).
+- 0 stutter: a slice of the last ``length`` samples before the engage point
+  loops forward; 1 reverse: it loops backwards. ``speed`` (Q8: 256 = 1x,
+  1 .. 2047) sets the playback rate, linear interpolation between
+  neighbouring samples; live (sweepable). With ``repeat`` (beat repeat) every
+  loop after the first starts at a random point of the last ``span`` samples
+  before the engage point (``span`` = one bar).
+- 2 freeze: a ``GRAIN`` (4096 samples, 85 ms) slice before the engage point
+  plays at 1x from two heads half a grain apart, each with a triangle window
+  (the windows sum to a constant): a steady held sound. The two taps that
+  interpolate in the other modes are the two heads here: no extra PSRAM
+  reads. ``length`` and ``speed`` are ignored.
+- 3 tape stop: playback starts at the live signal and its speed ramps from
+  1x to 0 over ``length`` samples (step ``2**24 // length`` on a Q24 speed);
+  the level fades out below 1/4x. On release the speed ramps back up 4x as
+  fast, and the live crossfade starts when it reaches 1x. ``speed`` is
+  ignored.
+
 - ``retrig`` rising edge while active: grab a fresh slice ending now.
-- ``mode`` and ``length`` (clamped to ``MIN_LEN`` .. ``BUF / 2``) are latched on
-  engage and on retrigger.
+- ``mode``, ``repeat``, ``length`` and ``span`` (clamped to ``MIN_LEN`` ..
+  ``BUF / 2``) are latched on engage and on retrigger.
 
 Per sample frame ``x[c]``, in this order (the state is shared, steps 3 and 4
 run per channel):
 
 1. Edges: ``active`` rising, or ``retrig`` rising while active, is an engage.
    With the loop silent (``mix == 0``) it resets at once (``e = 0``, ``pos = 0``,
-   latch mode / length). With the loop sounding (retrigger, or a re-press
-   during the release fade) it is *pending*: the running slice fades out over
-   ``R`` samples (``fade`` R -> 0), then the reset happens and the fresh slice
-   fades in through its window - no jump.
+   ``off = 0``, tape speed 1x, latch the controls). With the loop sounding
+   (retrigger, or a re-press during the release fade) it is *pending*: the
+   running slice fades out over ``R`` samples (``fade`` R -> 0), then the reset
+   happens and the fresh slice fades in through its window - no jump. The
+   noise source (16-bit Galois LFSR, taps 0xB400) steps once per frame.
 2. Engage ramp: ``mix`` moves 1 per sample toward ``R`` (active) or 0
-   (released): 64 samples (1.3 ms) live <-> loop crossfade.
-3. Slice read (while ``mix > 0``): position in the slice ``P`` (Q8, samples
-   back from the engage point): stutter ``(length << 8) - pos``, reverse
-   ``pos + 256``. With ``e`` samples since the engage point the samples
-   ``d = e + (P >> 8)`` (>= 1) and ``d + 1`` back from the write pointer are read
-   and interpolated: ``v = a + (((b - a) * (P & 255)) >> 8)`` (``b`` older).
-   Slice window: ``w = min(R, pos >> 8, length - (pos >> 8), fade)`` ->
-   ``wet = (v * w) >> 6`` (fade in / out at the loop seam, 64 samples).
+   (released; held while a tape stop spins back up): 64 samples (1.3 ms)
+   live <-> loop crossfade.
+3. Slice read (while ``mix > 0``), ``e`` samples since the engage point:
+
+   - stutter / reverse: position ``P`` (Q8, samples back from the engage
+     point): stutter ``(length << 8) - pos``, reverse ``pos + 256``. The
+     samples ``d = e + (P >> 8) + off`` and ``d + 1`` back from the write
+     pointer are read and interpolated: ``v = a + (((b - a) * (P & 255)) >> 8)``
+     (``b`` older). Window ``w = min(R, pos >> 8, length - (pos >> 8), fade)``.
+   - freeze: heads ``g1 = pos >> 8``, ``g2 = (g1 + GRAIN / 2) % GRAIN`` read
+     ``a`` at ``e + GRAIN - g1``, ``b`` at ``e + GRAIN - g2``; ``v = (a * t(g1) +
+     b * t(g2)) >> 6`` with ``t(g) = min(g, GRAIN - g) >> 5`` (0 .. 64);
+     ``w = min(R, e, fade)``.
+   - tape stop: ``P = ((e + 1) << 8) - pos``, ``d = P >> 8``, interpolated as
+     stutter; ``w = min(R, e, s, fade)`` with ``s = speed_q24 >> 16`` (Q8).
+
+   ``wet = (v * w) >> 6``.
 4. Output ``y = x + (((wet - x) * mix) >> 6)``.
-5. Advance (while ``mix > 0``): ``pos += speed`` (wrap at ``length << 8``),
-   ``e += 1``; when the slice would leave the buffer (``e + length + 2 >= BUF``)
-   a fresh slice is grabbed (``e``, ``pos`` = 0). Released and fully faded: ``e``,
-   ``pos`` = 0.
+5. Advance (while ``mix > 0``): stutter / reverse ``pos += speed`` (wrap at
+   ``length << 8``; with ``repeat`` a wrap sets ``off = (((span - length) >> 3)
+   * lfsr) >> 13``); freeze ``pos += 256`` (wrap at ``GRAIN << 8``); tape
+   ``pos += s``, then the Q24 speed ramps down by ``step`` while active, up by
+   ``4 * step`` (to 1x) while released. ``e += 1``. When the slice would leave
+   the buffer (``e + len + off + 2 + R >= BUF``, ``len`` = ``GRAIN`` for freeze
+   else ``length``) it fades out and a fresh one is grabbed, as a pending
+   engage; a repeat offset that would not fit is not taken (pending instead). Released and fully faded: ``e``, ``pos`` = 0.
 6. Write ``x[c]`` to each buffer (always).
 
 Until the PSRAM is cleared at boot the block passes ``x`` (``ready`` = 0).
@@ -66,9 +93,22 @@ BUF = 1 << 19                 # 10.9 s at 48 kHz, 1 MiB of PSRAM per channel
 R_BITS = 6
 R = 1 << R_BITS               # engage ramp and slice window: 64 samples
 MIN_LEN = 2 * R
-STUTTER, REVERSE = 0, 1
+STUTTER, REVERSE, FREEZE, TAPE = 0, 1, 2, 3
+GRAIN_BITS = 12
+GRAIN = 1 << GRAIN_BITS       # freeze grain: 4096 samples (85 ms)
+TAPE_ONE = 1 << 24            # tape speed 1x (Q24)
+LFSR_INIT, LFSR_TAPS = 0xACE1, 0xB400
 
-DEFAULTS = dict(active=0, retrig=0, mode=STUTTER, length=6000, speed=256)
+DEFAULTS = dict(active=0, retrig=0, mode=STUTTER, repeat=0, length=6000, span=24000, speed=256)
+
+
+def lfsr_next(v):
+    return (v >> 1) ^ (LFSR_TAPS if v & 1 else 0)
+
+
+def tri(g, grain_bits=GRAIN_BITS):
+    """Freeze head window: 0 .. 64 .. 0 over the grain (``grain_bits`` >= 7)."""
+    return min(g, (1 << grain_bits) - g) >> (grain_bits - 1 - R_BITS)
 
 
 def _clamp(v):
@@ -79,9 +119,11 @@ class CaptureModel:
     """Bit-exact reference; ``step(xs, **params)`` per frame (after ready),
     ``xs`` one sample per channel. Returns (ys, wets)."""
 
-    def __init__(self, buf=BUF, channels=2):
+    def __init__(self, buf=BUF, channels=2, grain_bits=GRAIN_BITS):
         self.size = buf
         self.channels = channels
+        self.gb = grain_bits
+        self.grain = 1 << grain_bits
         self.buf = [[0] * buf for _ in range(channels)]
         self.wr = 0
         self.p = dict(DEFAULTS)
@@ -89,19 +131,29 @@ class CaptureModel:
         self.was_retrig = 0
         self.e = 0
         self.pos = 0
+        self.off = 0
         self.mix = 0
         self.pend = False
         self.fade = R
         self.mode = STUTTER
+        self.repeat = 0
         self.length = self.clamp_len(DEFAULTS["length"])
+        self.span = self.clamp_len(DEFAULTS["span"])
+        self.sp = TAPE_ONE
+        self.tstep = (1 << 24) // self.length
+        self.lfsr = LFSR_INIT
 
     def clamp_len(self, n):
         return min(max(n, MIN_LEN), self.size // 2)
 
     def _reset(self, p):
-        self.e, self.pos = 0, 0
-        self.mode = p["mode"] & 1
+        self.e, self.pos, self.off = 0, 0, 0
+        self.mode = p["mode"] & 3
+        self.repeat = p["repeat"] & 1
         self.length = self.clamp_len(p["length"])
+        self.span = self.clamp_len(p["span"])
+        self.sp = TAPE_ONE
+        self.tstep = (1 << 24) // self.length
 
     def read(self, c, d):
         return self.buf[c][(self.wr - d) % self.size]
@@ -110,6 +162,7 @@ class CaptureModel:
         p = self.p
         p.update(params)
         act, rt = int(bool(p["active"])), int(bool(p["retrig"]))
+        self.lfsr = lfsr_next(self.lfsr)
         engage = (act and not self.was_active) or (act and rt and not self.was_retrig)
         self.was_active, self.was_retrig = act, rt
         if engage:
@@ -122,26 +175,64 @@ class CaptureModel:
             if self.fade == 0:
                 self._reset(p)
                 self.pend, self.fade = False, R
-        self.mix = min(self.mix + 1, R) if act else max(self.mix - 1, 0)
+        spin = not act and self.mode == TAPE and self.sp < TAPE_ONE
+        if act:
+            self.mix = min(self.mix + 1, R)
+        elif not spin:
+            self.mix = max(self.mix - 1, 0)
 
         ys, wets = list(xs), [0] * self.channels
         if self.mix:
-            L = self.length
-            P = (L << 8) - self.pos if self.mode == STUTTER else self.pos + 256
-            d = self.e + (P >> 8)
-            oi = self.pos >> 8
-            w = min(R, oi, L - oi, self.fade)
+            L, mode = self.length, self.mode
+            s = self.sp >> 16
             for c, x in enumerate(xs):
-                a, b = self.read(c, d), self.read(c, d + 1)
-                v = a + (((b - a) * (P & 255)) >> 8)
+                if mode == FREEZE:
+                    G = self.grain
+                    g1 = self.pos >> 8
+                    g2 = (g1 + G // 2) & (G - 1)
+                    a, b = self.read(c, self.e + G - g1), self.read(c, self.e + G - g2)
+                    v = (a * tri(g1, self.gb) + b * tri(g2, self.gb)) >> R_BITS
+                    w = min(R, self.e, self.fade)
+                else:
+                    if mode == TAPE:
+                        P = ((self.e + 1) << 8) - self.pos
+                        d = P >> 8
+                        w = min(R, self.e, s, self.fade)
+                    else:
+                        P = (L << 8) - self.pos if mode == STUTTER else self.pos + 256
+                        d = self.e + (P >> 8) + self.off
+                        oi = self.pos >> 8
+                        w = min(R, oi, L - oi, self.fade)
+                    a, b = self.read(c, d), self.read(c, d + 1)
+                    v = a + (((b - a) * (P & 255)) >> 8)
                 wets[c] = (v * w) >> R_BITS
                 ys[c] = _clamp(x + (((wets[c] - x) * self.mix) >> R_BITS))
-            self.pos += max(p["speed"], 1)
-            if self.pos >= (L << 8):
-                self.pos -= L << 8
+            wrap = False
+            if mode == FREEZE:
+                self.pos += 256
+                if self.pos >= self.grain << 8:
+                    self.pos -= self.grain << 8
+            elif mode == TAPE:
+                self.pos += s
+                if act:
+                    self.sp = max(self.sp - self.tstep, 0)
+                else:
+                    self.sp = min(self.sp + (self.tstep << 2), TAPE_ONE)
+            else:
+                self.pos += max(p["speed"], 1)
+                if self.pos >= (L << 8):
+                    self.pos -= L << 8
+                    wrap = True
             self.e += 1
-            if self.e + L + 2 >= self.size:
-                self.e, self.pos = 0, 0
+            n = self.grain if mode == FREEZE else L
+            if wrap and self.repeat:
+                oc = (((self.span - L) >> 3) * self.lfsr) >> 13 if self.span > L else 0
+                if self.e + n + oc + 2 + R < self.size:
+                    self.off = oc
+                else:
+                    self.pend = True
+            if self.e + n + self.off + 2 + R >= self.size:
+                self.pend = True
         else:
             self.e, self.pos = 0, 0
 
@@ -151,14 +242,14 @@ class CaptureModel:
         return ys, wets
 
 
-def capture_model(x, sched=None, buf=BUF, **params):
+def capture_model(x, sched=None, buf=BUF, grain_bits=GRAIN_BITS, **params):
     """``x``: (n, channels) array (or 1-D for one channel); ``sched``: {frame
     index: params} changes; ``params`` from frame 0. Returns (n, 2 *
     channels): outputs, then the windowed loop signals."""
     x = np.asarray(x)
     if x.ndim == 1:
         x = x[:, None]
-    m = CaptureModel(buf, channels=x.shape[1])
+    m = CaptureModel(buf, channels=x.shape[1], grain_bits=grain_bits)
     m.p.update(params)
     out = np.zeros((len(x), 2 * x.shape[1]), dtype=np.int64)
     for k, s in enumerate(x):
@@ -176,15 +267,20 @@ class Capture(wiring.Component):
 
     active: In(1, init=DEFAULTS["active"])
     retrig: In(1, init=DEFAULTS["retrig"])
-    mode: In(1, init=DEFAULTS["mode"])
+    mode: In(2, init=DEFAULTS["mode"])
+    repeat: In(1, init=DEFAULTS["repeat"])
     length: In(unsigned(20), init=DEFAULTS["length"])
+    span: In(unsigned(20), init=DEFAULTS["span"])
     speed: In(unsigned(11), init=DEFAULTS["speed"])
     ready: Out(1)
 
-    def __init__(self, buf=BUF, base=0x000000, channels=2):
+    def __init__(self, buf=BUF, base=0x000000, channels=2, grain_bits=GRAIN_BITS):
         """``base``: PSRAM byte offset of channel 0's ring buffer (``buf`` * 2
-        bytes); channel c follows at ``base + c * buf * 2``."""
+        bytes); channel c follows at ``base + c * buf * 2``. ``grain_bits``:
+        freeze grain (tests: shorter)."""
         assert 1 <= channels <= 2
+        assert R_BITS + 1 <= grain_bits
+        self.gb = grain_bits
         self.size = buf
         self.channels = channels
         self.lines = [DelayLine(max_delay=buf, psram_backed=True, write_triggers_read=False,
@@ -208,23 +304,60 @@ class Capture(wiring.Component):
         aw = self.lines[0].address_width
         size = self.size
         nch = self.channels
+        half = size // 2
+        gb = self.gb
+        grain = 1 << gb
 
         was_active = Signal()
         was_retrig = Signal()
+        act = Signal()                  # active, as seen at this frame's EDGE
         e = Signal(range(size))
         pos = Signal(unsigned(aw + 8))
+        off = Signal(range(half + 1))
         mix = Signal(range(R + 1))
         pend = Signal()
         fade = Signal(range(R + 1), init=R)
-        mode = Signal()
-        init_len = min(max(DEFAULTS["length"], MIN_LEN), size // 2)
-        length = Signal(range(size // 2 + 1), init=init_len)
+        mode = Signal(2)
+        repeat = Signal()
+        init_len = min(max(DEFAULTS["length"], MIN_LEN), half)
+        length = Signal(range(half + 1), init=init_len)
+        span = Signal(range(half + 1), init=min(max(DEFAULTS["span"], MIN_LEN), half))
+        sp = Signal(range(TAPE_ONE + 1), init=TAPE_ONE)        # tape speed, Q24
+        tstep = Signal(18, init=(1 << 24) // init_len)
+        lfsr = Signal(16, init=LFSR_INIT)
+        wrap = Signal()
+        en = Signal(range(size + half + GRAIN + 2 * R + 4))      # e + len + 2 + R
 
-        len_c = Signal.like(length)
-        m.d.comb += len_c.eq(Mux(self.length < MIN_LEN, MIN_LEN,
-                                 Mux(self.length > size // 2, size // 2, self.length)))
+        def clamp_len(v):
+            c = Signal(range(half + 1))
+            m.d.comb += c.eq(Mux(v < MIN_LEN, MIN_LEN, Mux(v > half, half, v)))
+            return c
+
+        len_c, span_c = clamp_len(self.length), clamp_len(self.span)
         speed_c = Signal(unsigned(11))
         m.d.comb += speed_c.eq(Mux(self.speed == 0, 1, self.speed))
+
+        # tape step = 2**24 // length: restoring division, 25 cycles after a reset
+        div_start = Signal()
+        div_busy = Signal()
+        div_i = Signal(range(25))
+        div_r = Signal(20)
+        div_q = Signal(18)
+        div_d = Signal(range(half + 1))
+        div_r2 = Signal(21)
+        m.d.comb += div_r2.eq(Cat(div_i == 24, div_r))
+        with m.If(div_start):
+            m.d.sync += [div_busy.eq(1), div_i.eq(24), div_r.eq(0), div_q.eq(0), div_d.eq(len_c)]
+        with m.Elif(div_busy):
+            with m.If(div_r2 >= div_d):
+                m.d.sync += [div_r.eq(div_r2 - div_d), div_q.eq(Cat(1, div_q))]
+            with m.Else():
+                m.d.sync += [div_r.eq(div_r2), div_q.eq(Cat(0, div_q))]
+            m.d.sync += div_i.eq(div_i - 1)
+            with m.If(div_i == 0):
+                m.d.sync += div_busy.eq(0)
+        with m.If(div_busy & (div_i == 0)):
+            m.d.sync += tstep.eq(Mux(div_r2 >= div_d, Cat(1, div_q), Cat(0, div_q)))
 
         x = [Signal(signed(W), name=f"x{c}") for c in range(nch)]
         y = [Signal(signed(W), name=f"y{c}") for c in range(nch)]
@@ -232,27 +365,66 @@ class Capture(wiring.Component):
         a = Signal(signed(W))
         b = Signal(signed(W))
 
-        P = Signal(unsigned(aw + 9))
-        m.d.comb += P.eq(Mux(mode == STUTTER, (length << 8) - pos, pos + 256))
-        d = Signal(unsigned(aw + 1))
-        m.d.comb += d.eq(e + (P >> 8))
+        is_f, is_t = Signal(), Signal()
+        m.d.comb += [is_f.eq(mode == FREEZE), is_t.eq(mode == TAPE)]
+        s_t = Signal(range(257))                                   # tape speed, Q8
+        m.d.comb += s_t.eq(sp >> 16)
+
+        # stutter / reverse / tape: interpolated read position
+        P = Signal(unsigned(aw + 10))
+        with m.If(is_t):
+            m.d.comb += P.eq(((e + 1) << 8) - pos)
+        with m.Elif(mode == STUTTER):
+            m.d.comb += P.eq((length << 8) - pos)
+        with m.Else():
+            m.d.comb += P.eq(pos + 256)
+        d = Signal(unsigned(aw + 2))
+        m.d.comb += d.eq(Mux(is_t, P >> 8, e + (P >> 8) + off))
         frac = Signal(unsigned(8))
         m.d.comb += frac.eq(P[:8])
 
-        oi = Signal(range(size // 2 + 1))
+        # freeze: two heads half a grain apart, triangle windows
+        g1 = Signal(gb)
+        g2 = Signal(gb)
+        m.d.comb += [g1.eq(pos[8:8 + gb]), g2.eq(g1 + grain // 2)]
+
+        def tri_w(g):
+            t = Signal(range(R + 1))
+            r = Signal(range(grain + 1))
+            m.d.comb += [r.eq(grain - g), t.eq(Mux(g < r, g, r) >> (gb - 1 - R_BITS))]
+            return t
+
+        t1, t2 = tri_w(g1), tri_w(g2)
+        # tap addresses, registered: e / pos / off / mode only change in EDGE,
+        # ADVANCE and REP_*, at least a cycle (SYNC) before the reads
+        addr_a = Signal(unsigned(aw + 2))
+        addr_b = Signal(unsigned(aw + 2))
+        m.d.sync += [addr_a.eq(Mux(is_f, e + grain - g1, d)),
+                     addr_b.eq(Mux(is_f, e + grain - g2, d + 1))]
+
+        oi = Signal(range(half + 1))
         m.d.comb += oi.eq(pos >> 8)
-        rem = Signal(range(size // 2 + 1))
+        rem = Signal(range(half + 1))
         m.d.comb += rem.eq(length - oi)
-        w = Signal(range(R + 1))
         w0 = Signal(range(R + 1))
         m.d.comb += w0.eq(Mux(oi < R, Mux(rem < oi, rem, oi), Mux(rem < R, rem, R)))
-        m.d.comb += w.eq(Mux(fade < w0, fade, w0))
+        # freeze / tape: fade in from the reset (``e``), tape: out below 1/4x
+        we = Signal(range(R + 1))
+        m.d.comb += we.eq(Mux(e < R, e, R))
+        wt = Signal(range(R + 1))
+        m.d.comb += wt.eq(Mux(is_t & (s_t < we), s_t, we))
+        wft = Signal(range(R + 1))
+        m.d.comb += wft.eq(Mux(fade < wt, fade, wt))
+        w = Signal(range(R + 1))
+        m.d.comb += w.eq(Mux(is_f | is_t, wft, Mux(fade < w0, fade, w0)))
 
-        # one shared multiplier (registered operands and product): interpolation,
-        # slice window, live / loop mix in turn, per channel
+        # one shared multiplier (registered operands and product): interpolation
+        # (freeze: the two heads), slice window, live / loop mix in turn, per
+        # channel; the repeat offset once per frame
         ma = Signal(signed(18))
         mb = Signal(signed(18))
         pr = Signal(signed(36))
+        acc = Signal(signed(36))
 
         pos_n = Signal(unsigned(aw + 9))
         m.d.comb += pos_n.eq(pos + speed_c)
@@ -287,23 +459,29 @@ class Capture(wiring.Component):
                     m.d.sync += out.as_value().eq(pass_frame)
                     m.next = "SEND"
                 with m.Else():
+                    m.d.sync += [lfsr.eq((lfsr >> 1) ^ Mux(lfsr[0], LFSR_TAPS, 0)), act.eq(self.active)]
                     engage = Signal()
                     m.d.comb += engage.eq((self.active & ~was_active) |
                                           (self.active & self.retrig & ~was_retrig))
-                    reset = [e.eq(0), pos.eq(0), mode.eq(self.mode), length.eq(len_c)]
+                    reset = [e.eq(0), pos.eq(0), off.eq(0), mode.eq(self.mode), repeat.eq(self.repeat),
+                             length.eq(len_c), span.eq(span_c), sp.eq(TAPE_ONE)]
                     pend_now = Signal()
                     m.d.comb += pend_now.eq(pend | (engage & (mix != 0)))
                     with m.If(engage & (mix == 0)):
                         m.d.sync += reset
+                        m.d.comb += div_start.eq(1)
                     with m.If(pend_now):
                         with m.If(fade == 1):
                             m.d.sync += reset + [pend.eq(0), fade.eq(R)]
+                            m.d.comb += div_start.eq(1)
                         with m.Else():
                             m.d.sync += [pend.eq(1), fade.eq(fade - 1)]
                     m.d.sync += [was_active.eq(self.active), was_retrig.eq(self.retrig)]
+                    spin = Signal()
+                    m.d.comb += spin.eq(~self.active & is_t & (sp < TAPE_ONE))
                     with m.If(self.active):
                         m.d.sync += mix.eq(Mux(mix == R, R, mix + 1))
-                    with m.Else():
+                    with m.Elif(~spin):
                         m.d.sync += mix.eq(Mux(mix == 0, 0, mix - 1))
                     m.next = "SYNC"
             with m.State("SYNC"):
@@ -320,7 +498,7 @@ class Capture(wiring.Component):
                 tap_a, tap_b = self.taps[c]
                 nxt = f"REQ_A{c + 1}" if c + 1 < nch else "ADVANCE"
                 with m.State(f"REQ_A{c}"):
-                    m.d.comb += [tap_a.i.valid.eq(1), tap_a.i.payload.eq(d)]
+                    m.d.comb += [tap_a.i.valid.eq(1), tap_a.i.payload.eq(addr_a)]
                     with m.If(tap_a.i.ready):
                         m.next = f"GET_A{c}"
                 with m.State(f"GET_A{c}"):
@@ -329,7 +507,7 @@ class Capture(wiring.Component):
                         m.d.sync += a.eq(tap_a.o.payload.as_value().as_signed())
                         m.next = f"REQ_B{c}"
                 with m.State(f"REQ_B{c}"):
-                    m.d.comb += [tap_b.i.valid.eq(1), tap_b.i.payload.eq(d + 1)]
+                    m.d.comb += [tap_b.i.valid.eq(1), tap_b.i.payload.eq(addr_b)]
                     with m.If(tap_b.i.ready):
                         m.next = f"GET_B{c}"
                 with m.State(f"GET_B{c}"):
@@ -338,13 +516,21 @@ class Capture(wiring.Component):
                         m.d.sync += b.eq(tap_b.o.payload.as_value().as_signed())
                         m.next = f"INT_OP{c}"
                 with m.State(f"INT_OP{c}"):
-                    m.d.sync += [ma.eq(b - a), mb.eq(frac)]
+                    m.d.sync += [ma.eq(Mux(is_f, a, b - a)), mb.eq(Mux(is_f, t1, frac))]
                     m.next = f"INT_MUL{c}"
                 with m.State(f"INT_MUL{c}"):
                     m.d.sync += pr.eq(ma * mb)
+                    m.next = f"INT2_OP{c}"
+                with m.State(f"INT2_OP{c}"):
+                    m.d.sync += [acc.eq(pr), ma.eq(Mux(is_f, b, 0)), mb.eq(Mux(is_f, t2, 0))]
+                    m.next = f"INT2_MUL{c}"
+                with m.State(f"INT2_MUL{c}"):
+                    m.d.sync += pr.eq(ma * mb)
                     m.next = f"WIN_OP{c}"
                 with m.State(f"WIN_OP{c}"):
-                    m.d.sync += [ma.eq(a + (pr >> 8)), mb.eq(w)]
+                    v = Signal(signed(W + 2), name=f"v{c}")
+                    m.d.comb += v.eq(Mux(is_f, (acc + pr) >> R_BITS, a + (acc >> 8)))
+                    m.d.sync += [ma.eq(v), mb.eq(w)]
                     m.next = f"WIN_MUL{c}"
                 with m.State(f"WIN_MUL{c}"):
                     m.d.sync += pr.eq(ma * mb)
@@ -363,14 +549,47 @@ class Capture(wiring.Component):
                     m.d.sync += y[c].eq(Mux(y_raw > HI, HI, Mux(y_raw < LO, LO, y_raw)))
                     m.next = nxt
             with m.State("ADVANCE"):
-                with m.If(pos_n >= (length << 8)):
-                    m.d.sync += pos.eq(pos_n - (length << 8))
-                with m.Else():
-                    m.d.sync += pos.eq(pos_n)
-                with m.If(e + 1 + length + 2 >= size):
-                    m.d.sync += [e.eq(0), pos.eq(0)]
-                with m.Else():
-                    m.d.sync += e.eq(e + 1)
+                # the tape step must be ready (division after a reset)
+                with m.If(~(is_t & div_busy)):
+                    m.d.sync += [e.eq(e + 1), wrap.eq(0),
+                                 ma.eq(Mux(span > length, (span - length) >> 3, 0)), mb.eq(lfsr)]
+                    with m.If(is_f):
+                        with m.If(pos + 256 >= (grain << 8)):
+                            m.d.sync += pos.eq(pos + 256 - (grain << 8))
+                        with m.Else():
+                            m.d.sync += pos.eq(pos + 256)
+                    with m.Elif(is_t):
+                        m.d.sync += pos.eq(pos + s_t)
+                        with m.If(act):
+                            m.d.sync += sp.eq(Mux(sp > tstep, sp - tstep, 0))
+                        with m.Else():
+                            up = Signal(range(TAPE_ONE + (1 << 20) + 1))
+                            m.d.comb += up.eq(sp + (tstep << 2))
+                            m.d.sync += sp.eq(Mux(up > TAPE_ONE, TAPE_ONE, up))
+                    with m.Else():
+                        with m.If(pos_n >= (length << 8)):
+                            m.d.sync += [pos.eq(pos_n - (length << 8)), wrap.eq(1)]
+                        with m.Else():
+                            m.d.sync += pos.eq(pos_n)
+                    m.next = "REP_MUL"
+            with m.State("REP_MUL"):
+                m.d.sync += [pr.eq(ma * mb), en.eq(e + Mux(is_f, grain, length) + 2 + R)]
+                m.next = "REP_CHK"
+            with m.State("REP_CHK"):
+                # repeat: a new random slice start at a wrap, if it fits
+                oc = Signal(range(half + 1))
+                m.d.comb += oc.eq(pr >> 13)
+                take = Signal()
+                m.d.comb += take.eq(wrap & repeat & (en + oc < size))
+                with m.If(take):
+                    m.d.sync += off.eq(oc)
+                with m.If(wrap & repeat & ~take):
+                    m.d.sync += pend.eq(1)
+                m.next = "REP_END"
+            with m.State("REP_END"):
+                # slice about to leave the buffer: fade out, grab a fresh one
+                with m.If(en + off >= size):
+                    m.d.sync += pend.eq(1)
                 m.next = "WRITE0"
             for c, dl in enumerate(self.lines):
                 with m.State(f"WRITE{c}"):

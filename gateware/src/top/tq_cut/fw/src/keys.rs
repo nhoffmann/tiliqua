@@ -12,13 +12,13 @@ pub const N_KEYS: usize = 24;
 /// (in brackets); "" = free.
 const LABEL: [&str; N_KEYS] = [
     "1 bar", "1/2T", "1/2", "1/4T", "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T", "1/64",
-    "reverse", "", "half", "", "double", "(freeze)", "", "(tape stop)", "", "(repeat)", "", "(granular)",
+    "reverse", "", "half", "", "double", "freeze", "", "tape stop", "", "repeat", "", "(granular)",
 ];
 
 /// Performance key (0..23) -> short name; `None` = not built yet / free.
 pub fn key_action(k: usize) -> Option<&'static str> {
     match k {
-        0..=11 | 12 | 14 | 16 => Some(LABEL[k]),
+        0..=11 | 12 | 14 | 16 | 17 | 19 | 21 => Some(LABEL[k]),
         _ => None,
     }
 }

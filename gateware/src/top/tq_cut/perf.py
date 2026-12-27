@@ -17,8 +17,12 @@ capture block's controls. Key bit = note - 12 * fx_octave (0 .. 23).
     C   reverse               mode = REVERSE
     D   half speed            speed = 128 (octave down)
     E   double speed          speed = 512 (octave up)
-    F freeze, G tape stop, A beat repeat, B granular: phase 2 / 3 (no action)
-    black keys: free
+    F   freeze                mode = FREEZE (85 ms grain; rates, modifiers ignored)
+    G   tape stop             mode = TAPE: stops over the slice length
+                              (1 beat without a rate key), spins up on release
+    A   beat repeat           repeat: random slices of the last bar, 1/16
+                              without a rate key; reverse / half / double stack
+    B   granular: phase 3 (no action); black keys: free
 
 Rules (user, 2026-12-26):
 
@@ -28,6 +32,10 @@ Rules (user, 2026-12-26):
   others still act, the shortest of those takes over. A modifier without a
   rate key uses a slice of 1 beat.
 - Half and double together: the last one pressed wins (same fallback).
+- Several effects (freeze, tape stop, beat repeat): the last one pressed wins;
+  when it is released while others still act, the highest of those (repeat
+  over tape stop over freeze) takes over. An effect overrides reverse for
+  freeze and tape stop (phase 2, user 2026-12-27).
 - A change of slice (rate key pressed, the selected rate changing, reverse on
   / off) while engaged is a retrigger: a fresh slice ending now. Speed is
   live: no retrigger.
@@ -48,7 +56,7 @@ from amaranth.lib.wiring import In, Out
 
 from tiliqua.midi.types import Status
 
-from top.tq_cut.capture import REVERSE, STUTTER
+from top.tq_cut.capture import FREEZE, REVERSE, STUTTER, TAPE
 
 CLOCK_TIMEOUT = 48000          # samples without a clock tick -> free running
 PERIOD_BITS = 16               # samples per clock tick (>= 1.3 BPM ... fine)
@@ -57,8 +65,12 @@ LEN_MAX = (1 << LEN_BITS) - 1
 
 N_KEYS = 24
 KEY_REVERSE, KEY_HALF, KEY_DOUBLE = 12, 14, 16      # upper C, D, E
+KEY_FREEZE, KEY_TAPE, KEY_REPEAT = 17, 19, 21       # upper F, G, A
+FX_KEYS = (KEY_FREEZE, KEY_TAPE, KEY_REPEAT)        # effect 1, 2, 3 (0 = none)
 RATE_MASK = 0xFFF                                   # lower octave
-ACT_MASK = RATE_MASK | 1 << KEY_REVERSE | 1 << KEY_HALF | 1 << KEY_DOUBLE
+ACT_MASK = (RATE_MASK | 1 << KEY_REVERSE | 1 << KEY_HALF | 1 << KEY_DOUBLE
+            | sum(1 << k for k in FX_KEYS))
+FX_NONE, FX_FREEZE, FX_TAPE, FX_REPEAT = 0, 1, 2, 3
 # rate keys, longest slice first (rank = index): C D C# E D# F F# G G# A A# B
 RANK_KEYS = (0, 2, 1, 4, 3, 5, 6, 7, 8, 9, 10, 11)
 # per rank: (triplet, shift): length = (third if triplet else beat) << / >> shift
@@ -152,14 +164,15 @@ def rate_length(rank, beat):
 
 class CutKeysModel:
     """Reference of ``CutKeys``: ``step(keys, beat)`` per frame -> dict of the
-    capture controls (active, retrig, mode, length, speed)."""
+    capture controls (active, retrig, mode, repeat, length, span, speed)."""
 
     def __init__(self):
         self.prev = 0
         self.rate = 0           # selected rate, as a rank 0 .. 11
         self.dbl = 0            # selected speed key: 0 half, 1 double
+        self.fx = 0             # selected effect index 0 .. 2 (FX_KEYS)
         self.was_active = 0
-        self.code = (STUTTER, NO_RATE)
+        self.code = (STUTTER, 0, NO_RATE)
 
     def step(self, keys, beat):
         rise = keys & ~self.prev
@@ -178,14 +191,34 @@ class CutKeysModel:
             self.dbl = 0
         elif not self.dbl and not half and dbl:
             self.dbl = 1
+        fxs = sum((keys >> k & 1) << i for i, k in enumerate(FX_KEYS))
+        fx_rise = sum((rise >> k & 1) << i for i, k in enumerate(FX_KEYS))
+        if fx_rise:
+            self.fx = _highest(fx_rise, 3)
+        elif fxs and not fxs >> self.fx & 1:
+            self.fx = _highest(fxs, 3)
+        effect = self.fx + 1 if fxs else FX_NONE
         active = int(keys & ACT_MASK != 0)
-        mode = REVERSE if keys >> KEY_REVERSE & 1 else STUTTER
-        code = (mode, self.rate if rates else NO_RATE)
+        if effect == FX_FREEZE:
+            mode = FREEZE
+        elif effect == FX_TAPE:
+            mode = TAPE
+        else:
+            mode = REVERSE if keys >> KEY_REVERSE & 1 else STUTTER
+        repeat = int(effect == FX_REPEAT)
+        code = (mode, repeat, self.rate if rates else NO_RATE)
         retrig = int(active and self.was_active and (code != self.code or rise_r != 0))
         self.was_active, self.code = active, code
-        length = rate_length(self.rate, beat) if rates else min(beat, LEN_MAX)
+        if rates:
+            length = rate_length(self.rate, beat)
+        elif repeat:
+            length = beat >> 2
+        else:
+            length = min(beat, LEN_MAX)
         speed = (SPEED_DOUBLE if self.dbl else SPEED_HALF) if (half or dbl) else SPEED_1X
-        return dict(active=active, retrig=retrig, mode=mode, length=length, speed=speed)
+        span = min(beat << 2, LEN_MAX)
+        return dict(active=active, retrig=retrig, mode=mode, repeat=repeat, length=length,
+                    span=span, speed=speed)
 
 
 class CutKeys(wiring.Component):
@@ -198,8 +231,10 @@ class CutKeys(wiring.Component):
     beat: In(unsigned(LEN_BITS))
     active: Out(1)
     retrig: Out(1)
-    mode: Out(1)
+    mode: Out(2)
+    repeat: Out(1)
     length: Out(unsigned(LEN_BITS))
+    span: Out(unsigned(LEN_BITS))
     speed: Out(unsigned(11), init=SPEED_1X)
 
     def elaborate(self, platform):
@@ -207,8 +242,10 @@ class CutKeys(wiring.Component):
         prev = Signal(N_KEYS)
         rate = Signal(4)
         dbl = Signal()
+        fx = Signal(2)
         was_active = Signal()
-        code_mode = Signal()
+        code_mode = Signal(2)
+        code_rep = Signal()
         code_len = Signal(4, init=NO_RATE)
         third = Signal(LEN_BITS)
         m.d.sync += third.eq((self.beat * THIRD_MUL) >> 16)
@@ -247,15 +284,42 @@ class CutKeys(wiring.Component):
         with m.Elif(~dbl & ~half & dbl_k):
             m.d.comb += dbl_n.eq(1)
 
+        fxs, fx_rise = Signal(3), Signal(3)
+        m.d.comb += [fxs.eq(Cat(keys[k] for k in FX_KEYS)), fx_rise.eq(Cat(rise[k] for k in FX_KEYS))]
+
+        def highest3(bits):
+            out = Signal(2, name="hi_fx")
+            for k in range(3):
+                with m.If(bits[k]):
+                    m.d.comb += out.eq(k)
+            return out
+
+        fx_n = Signal(2)
+        m.d.comb += fx_n.eq(fx)
+        with m.If(fx_rise != 0):
+            m.d.comb += fx_n.eq(highest3(fx_rise))
+        with m.Elif((fxs != 0) & ~fxs.bit_select(fx, 1)):
+            m.d.comb += fx_n.eq(highest3(fxs))
+        effect = Signal(2)
+        m.d.comb += effect.eq(Mux(fxs != 0, fx_n + 1, FX_NONE))
+
         active = Signal()
         m.d.comb += active.eq((keys & ACT_MASK) != 0)
-        mode = Signal()
-        m.d.comb += mode.eq(keys[KEY_REVERSE])
+        mode = Signal(2)
+        with m.If(effect == FX_FREEZE):
+            m.d.comb += mode.eq(FREEZE)
+        with m.Elif(effect == FX_TAPE):
+            m.d.comb += mode.eq(TAPE)
+        with m.Else():
+            m.d.comb += mode.eq(Mux(keys[KEY_REVERSE], REVERSE, STUTTER))
+        repeat = Signal()
+        m.d.comb += repeat.eq(effect == FX_REPEAT)
         clen = Signal(4)
         m.d.comb += clen.eq(Mux(rates != 0, rate_n, NO_RATE))
         retrig = Signal()
         m.d.comb += retrig.eq(active & was_active &
-                              ((mode != code_mode) | (clen != code_len) | (rise_r != 0)))
+                              ((mode != code_mode) | (repeat != code_rep) | (clen != code_len)
+                               | (rise_r != 0)))
 
         # slice length of the selected rate (saturated to LEN_BITS)
         wide = Signal(LEN_BITS + 2)
@@ -267,12 +331,17 @@ class CutKeys(wiring.Component):
         rlen = Signal(LEN_BITS)
         m.d.comb += rlen.eq(Mux(wide > LEN_MAX, LEN_MAX, wide))
 
+        span = Signal(LEN_BITS + 2)
+        m.d.comb += span.eq(self.beat << 2)
+
         with m.If(self.tick):
             m.d.sync += [
-                prev.eq(keys), rate.eq(rate_n), dbl.eq(dbl_n),
-                was_active.eq(active), code_mode.eq(mode), code_len.eq(clen),
+                prev.eq(keys), rate.eq(rate_n), dbl.eq(dbl_n), fx.eq(fx_n),
+                was_active.eq(active), code_mode.eq(mode), code_rep.eq(repeat), code_len.eq(clen),
                 self.active.eq(active), self.retrig.eq(retrig), self.mode.eq(mode),
-                self.length.eq(Mux(rates != 0, rlen, self.beat)),
+                self.repeat.eq(repeat),
+                self.length.eq(Mux(rates != 0, rlen, Mux(repeat, self.beat >> 2, self.beat))),
+                self.span.eq(Mux(span > LEN_MAX, LEN_MAX, span)),
                 self.speed.eq(Mux(half | dbl_k, Mux(dbl_n, SPEED_DOUBLE, SPEED_HALF), SPEED_1X)),
             ]
         return m

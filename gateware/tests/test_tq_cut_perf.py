@@ -14,7 +14,7 @@ from amaranth.sim import Simulator
 from tiliqua.midi.types import MidiMessage
 
 from top.tq_cut.block_render import SimPSRAM
-from top.tq_cut.capture import REVERSE, STUTTER
+from top.tq_cut.capture import FREEZE, REVERSE, STUTTER, TAPE
 from top.tq_cut.core import CutCore, CutModel, FREE_BEAT
 from top.tq_cut.midi_in import CutMidi
 from tiliqua.midi.types import Status
@@ -23,6 +23,7 @@ from top.tq_cut.perf import CLOCK_TIMEOUT, LEN_MAX, CutKeys, CutKeysModel, PerfC
 
 C, Cs, D, Ds, E, F, Fs, G, Gs, A, As, B = range(12)      # lower octave: rates
 REV, HALF, DBL = 12, 14, 16                              # upper C, D, E
+FRZ, TAP, REP = 17, 19, 21                               # upper F, G, A
 BEAT = 24000
 
 
@@ -87,8 +88,30 @@ class KeyRuleTests(unittest.TestCase):
         self.assertEqual(rt, [0, 0, 1, 0, 1, 0, 0, 1, 0])
 
     def test_unbuilt_keys_do_nothing(self):
-        out = run_model([bits(13, 15, 17, 18, 19, 20, 21, 22, 23)])[-1]
+        out = run_model([bits(13, 15, 18, 20, 22, 23)])[-1]
         self.assertEqual(out["active"], 0)
+
+    def test_effect_keys(self):
+        out = run_model([bits(FRZ)])[-1]
+        self.assertEqual((out["active"], out["mode"], out["repeat"]), (1, FREEZE, 0))
+        # tape stop: 1 beat, or the held rate key's length; reverse is overridden
+        out = run_model([bits(TAP, REV)])[-1]
+        self.assertEqual((out["mode"], out["length"]), (TAPE, BEAT))
+        self.assertEqual(run_model([bits(TAP, C)])[-1]["length"], 4 * BEAT)
+        # beat repeat: 1/16 slices of the last bar; rate keys and modifiers stack
+        out = run_model([bits(REP)])[-1]
+        self.assertEqual((out["mode"], out["repeat"], out["length"], out["span"]),
+                         (STUTTER, 1, BEAT // 4, 4 * BEAT))
+        out = run_model([bits(REP, F, REV, DBL)])[-1]
+        self.assertEqual((out["mode"], out["repeat"], out["length"], out["speed"]),
+                         (REVERSE, 1, BEAT // 2, 512))
+
+    def test_last_effect_wins_then_highest_held(self):
+        seq = [bits(REP), bits(REP, FRZ), bits(REP, FRZ, TAP), bits(REP, FRZ), bits(FRZ)]
+        out = run_model(seq)
+        self.assertEqual([(o["mode"], o["repeat"]) for o in out],
+                         [(STUTTER, 1), (FREEZE, 0), (TAPE, 0), (STUTTER, 1), (FREEZE, 0)])
+        self.assertEqual([o["retrig"] for o in out], [0, 1, 1, 1, 1])
 
 
 def run_keys_block(seq, beats):
@@ -104,7 +127,8 @@ def run_keys_block(seq, beats):
             await ctx.tick()
             ctx.set(dut.tick, 0)
             out.append(dict(active=ctx.get(dut.active), retrig=ctx.get(dut.retrig),
-                            mode=ctx.get(dut.mode), length=ctx.get(dut.length),
+                            mode=ctx.get(dut.mode), repeat=ctx.get(dut.repeat),
+                            length=ctx.get(dut.length), span=ctx.get(dut.span),
                             speed=ctx.get(dut.speed)))
             await ctx.tick()
 

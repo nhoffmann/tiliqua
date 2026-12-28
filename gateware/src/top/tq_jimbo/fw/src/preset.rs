@@ -1,6 +1,7 @@
 //! Presets (Phase 6, docs/PRESETS_PLAN.md): 64 USER slots A1..H8 holding the patch
-//! options (VOICE, LFO, DCO, VCF, ENV, FX pages; CV / MISC / HELP are system
-//! settings and stay in the upstream option save).
+//! options (VOICE, LFO, DCO, VCF, ENV, FX and, since 2026-12-28, CV IN pages;
+//! PERF / CV OUT / MISC / HELP are system settings and stay in the upstream
+//! option save).
 //!
 //! - **Record** (`encode` / `decode`): `FORMAT`, entry count, then per patch option
 //!   `key u32 LE, len u8, postcard(value)`.
@@ -23,7 +24,7 @@ use opts::{OptionPage, OptionString, OptionTrait};
 use strum::IntoEnumIterator;
 
 use crate::fields::PatchField;
-use crate::options::{AdsrOpts, Bank, DcoOpts, EffectOpts, Group, LfoOpts, Opts, PatchNum, VcfOpts, VoiceOpts};
+use crate::options::{AdsrOpts, Bank, CvInOpts, DcoOpts, EffectOpts, Group, LfoOpts, Opts, PatchNum, VcfOpts, VoiceOpts};
 
 pub const FORMAT: u8 = 1;
 /// Max record size (header + entries). Today's 32 patch options need ~230 B.
@@ -48,7 +49,7 @@ pub const AUTOSAVE_MS: u32 = 2_000;
 macro_rules! patch_pages {
     ($o:expr, $method:ident) => {
         [$o.voice.$method(), $o.lfo.$method(), $o.dco.$method(),
-         $o.vcf.$method(), $o.adsr.$method(), $o.effect.$method()]
+         $o.vcf.$method(), $o.adsr.$method(), $o.effect.$method(), $o.cv_in.$method()]
     };
 }
 
@@ -64,11 +65,12 @@ macro_rules! patch_layout {
         $m!(vcf: VcfOpts [hpf, cutoff, reso, env_pol, env_amt, lfo, kbd_track]);
         $m!(adsr: AdsrOpts [vca_mode, attack, decay, sustain, release]);
         $m!(effect: EffectOpts [chorus, level, drive]);
+        $m!(cv_in: CvInOpts [in0, amt0, in1, amt1, in2, amt2, in3, amt3]);
     };
 }
 
 /// Number of patch fields (`fields.rs`).
-pub const N_FIELDS: usize = 34;
+pub const N_FIELDS: usize = 42;
 
 /// Every patch option in field order (`fields.rs`): `f(index, page, option, field)`.
 pub fn visit_fields(o: &Opts, mut f: impl FnMut(usize, &'static str, &dyn OptionTrait, &dyn PatchField)) {

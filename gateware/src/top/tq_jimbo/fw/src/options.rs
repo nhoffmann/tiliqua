@@ -73,6 +73,7 @@ pub enum ChorusMode {
 
 // CV input targets (fw cv.rs). Pitch / cutoff: audio rate in gateware (1V/oct at
 // amount 1.0); the rest: firmware knob offsets (+-5 V x amount 1.0 = full range).
+// Append-only: the position is stored (option save, presets, LIB bank).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, Serialize, Deserialize)]
 #[strum(serialize_all = "kebab-case")]
 pub enum CvTarget {
@@ -89,6 +90,16 @@ pub enum CvTarget {
     Porta,
     Level,
     Drive,
+    // 2026-12-28: envelope, LFO delay, mixer, key tracking, unison detune
+    Attack,
+    Decay,
+    Sustain,
+    Release,
+    LfoDelay,
+    Sub,
+    Noise,
+    KbdTrack,
+    Detune,
 }
 
 // CV output sources (juno_cv.JunoCvOut; values = gateware source index).
@@ -430,7 +441,8 @@ pub struct AdsrOpts {
     pub release: IntOption<AdsrTimeParams>,
 }
 
-// CV input jacks: in0..in3 target + amount (page CV IN).
+// CV input jacks: in0..in3 target + amount (page CV IN). Part of the preset
+// (preset.rs `patch_layout`, since 2026-12-28): each sound brings its own routing.
 #[derive(OptionPage, Clone)]
 pub struct CvInOpts {
     #[option(CvTarget::Pitch)]
@@ -469,13 +481,13 @@ pub struct CvOutOpts {
 pub struct PerfOpts {
     #[option(PerfParam::Cutoff)]
     pub p1: EnumOption<PerfParam>,
-    #[option(PerfParam::EnvAmt)]
+    #[option(PerfParam::Reso)]
     pub p2: EnumOption<PerfParam>,
-    #[option(PerfParam::EnvDecay)]
+    #[option(PerfParam::EnvAmt)]
     pub p3: EnumOption<PerfParam>,
-    #[option(PerfParam::EnvRelease)]
+    #[option(PerfParam::EnvAttack)]
     pub p4: EnumOption<PerfParam>,
-    #[option(PerfParam::LfoRate)]
+    #[option(PerfParam::EnvRelease)]
     pub p5: EnumOption<PerfParam>,
     #[option(PerfParam::Chorus)]
     pub p6: EnumOption<PerfParam>,

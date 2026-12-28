@@ -39,6 +39,10 @@ CAPTURE_BASE = 0x800000         # PSRAM byte offset (upper 8 MiB): 2 x 1 MiB
 # frames (42 us) of slack against runs of slow frames (PSRAM waits behind the
 # framebuffer; twin, PLAN.md phase 3). Latency + 2 samples.
 PRIME_FRAMES = 2
+# Core time: cycles from an input frame's take to its capture output (60 MHz).
+# A frame over FRAME_CYCLES (48 kHz) eats into the DAC FIFO slack.
+CORE_TIME_BITS = 16
+FRAME_CYCLES = 1250
 FREE_BEAT = 24000               # 120 BPM
 PARAM_BITS = 24
 
@@ -72,6 +76,13 @@ class CutCore(wiring.Component):
         # status for the firmware
         self.fx_keys = Signal(24, name="fx_keys")
         self.beat = Signal(LEN_BITS, name="beat")
+        # core time (the twin's figure, on the module): window max (cleared by
+        # time_clear), frames over FRAME_CYCLES and input frames taken before
+        # the last one's output (both saturating, since reset)
+        self.time_max = Signal(CORE_TIME_BITS, name="time_max")
+        self.time_over = Signal(16, name="time_over")
+        self.time_late = Signal(16, name="time_late")
+        self.time_clear = Signal(name="time_clear")
         super().__init__()
 
     def param_table(self):
@@ -158,6 +169,31 @@ class CutCore(wiring.Component):
                                                  cap.o.payload[0].as_value(),
                                                  cap.o.payload[1].as_value())),
             ]
+
+        # core time: count from the take to the capture output (a take while
+        # still busy is a late frame; the count goes on from the first take)
+        t_cnt = Signal(CORE_TIME_BITS)
+        t_busy = Signal()
+        t_done = Signal()
+        m.d.comb += t_done.eq(cap.o.valid & cap.o.ready)
+        tmax = (1 << CORE_TIME_BITS) - 1
+        with m.If(t_busy & (t_cnt != tmax)):
+            m.d.sync += t_cnt.eq(t_cnt + 1)
+        with m.If(tick & cap.ready):
+            with m.If(t_busy & ~t_done):
+                with m.If(self.time_late != 0xFFFF):
+                    m.d.sync += self.time_late.eq(self.time_late + 1)
+            with m.Else():
+                m.d.sync += [t_busy.eq(1), t_cnt.eq(0)]
+        with m.Elif(t_done):
+            m.d.sync += t_busy.eq(0)
+        with m.If(t_done & t_busy):
+            with m.If((t_cnt > FRAME_CYCLES) & (self.time_over != 0xFFFF)):
+                m.d.sync += self.time_over.eq(self.time_over + 1)
+        with m.If(self.time_clear):
+            m.d.sync += self.time_max.eq(0)
+        with m.Elif(t_done & t_busy & (t_cnt > self.time_max)):
+            m.d.sync += self.time_max.eq(t_cnt)
 
         # PSRAM: both capture lines (arbitrated inside the capture block)
         wiring.connect(m, cap.bus, wiring.flipped(self.bus))

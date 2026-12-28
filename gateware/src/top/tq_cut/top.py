@@ -116,6 +116,21 @@ class CutPeripheral(wiring.Component):
         """Samples per quarter note in use (MIDI clock or free tempo)."""
         value: csr.Field(csr.action.R, unsigned(20))
 
+    class CoreTime(csr.Register, access="r"):
+        """Longest core time since the last ``core_time_clear`` (60 MHz cycles,
+        input frame take -> its output) and the frames over 1250 cycles (one
+        48 kHz frame) since reset (saturating)."""
+        max: csr.Field(csr.action.R, unsigned(16))
+        over: csr.Field(csr.action.R, unsigned(16))
+
+    class CoreLate(csr.Register, access="r"):
+        """Input frames taken before the last one's output, since reset."""
+        value: csr.Field(csr.action.R, unsigned(16))
+
+    class CoreTimeClear(csr.Register, access="w"):
+        """Any write clears ``core_time.max``."""
+        value: csr.Field(csr.action.W, unsigned(1))
+
     def __init__(self, core=None):
         self.core = core
         # 8-bit address space: room for the FX parameter registers to come
@@ -127,6 +142,9 @@ class CutPeripheral(wiring.Component):
         self._status        = regs.add("status",         self.Status(),            offset=0x1C)
         self._fx_latch      = regs.add("fx_latch",       self.FxLatch(),           offset=0x20)
         self._beat          = regs.add("beat",           self.Beat(),              offset=0x24)
+        self._core_time     = regs.add("core_time",      self.CoreTime(),          offset=0x28)
+        self._core_late     = regs.add("core_late",      self.CoreLate(),          offset=0x2C)
+        self._core_clear    = regs.add("core_time_clear", self.CoreTimeClear(),    offset=0x30)
         self._bridge = csr.Bridge(regs.as_memory_map())
         super().__init__({
             "bus": In(csr.Signature(addr_width=regs.addr_width, data_width=regs.data_width)),
@@ -161,6 +179,15 @@ class CutPeripheral(wiring.Component):
                      self._status.f.ready.r_data.eq(st_ready),
                      self._fx_latch.f.value.r_data.eq(st_latch),
                      self._beat.f.value.r_data.eq(st_beat)]
+        st_tmax = Signal(16)
+        st_tover = Signal(16)
+        st_tlate = Signal(16)
+        m.d.sync += [st_tmax.eq(self.core.time_max), st_tover.eq(self.core.time_over),
+                     st_tlate.eq(self.core.time_late)]
+        m.d.comb += [self._core_time.f.max.r_data.eq(st_tmax),
+                     self._core_time.f.over.r_data.eq(st_tover),
+                     self._core_late.f.value.r_data.eq(st_tlate),
+                     self.core.time_clear.eq(self._core_clear.f.value.w_stb)]
 
         m.submodules.midi_ch_filt = midi_ch_filt = midi.MidiChannelFilter()
         wiring.connect(m, wiring.flipped(self.i_midi), midi_ch_filt.i)

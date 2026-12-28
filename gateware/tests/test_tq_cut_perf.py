@@ -323,7 +323,7 @@ class CoreTests(unittest.TestCase):
         top.submodules.core = core
         top.submodules.psram = psram = SimPSRAM(storage_words=1 << 20)
         wiring.connect(top, core.bus, psram.bus)
-        out, keys_at, primed = [], [], []
+        out, keys_at, primed, cycles, tmax = [], [], [], [], []
 
         async def tb(ctx):
             ctx.set(core.o.ready, 1)
@@ -348,17 +348,35 @@ class CoreTests(unittest.TestCase):
                     await ctx.tick()
                 await ctx.tick()
                 ctx.set(core.i.valid, 0)
+                c = 0
                 while not ctx.get(core.o.valid):
                     await ctx.tick()
+                    c += 1
+                cycles.append(c)
                 pl = ctx.get(core.o.payload.as_value())
                 out.append([to_signed(pl), to_signed(pl >> 16), to_signed(pl >> 32), to_signed(pl >> 48)])
                 await ctx.tick()
+                if k == 1000:
+                    # the window max so far; clear it (as the firmware does)
+                    tmax.append(ctx.get(core.time_max))
+                    ctx.set(core.time_clear, 1)
+                    await ctx.tick()
+                    ctx.set(core.time_clear, 0)
+            await ctx.tick()
+            tmax.append(ctx.get(core.time_max))
+            tmax.append(ctx.get(core.time_over))
+            tmax.append(ctx.get(core.time_late))
 
         sim = Simulator(top)
         sim.add_clock(1 / 60e6)
         sim.add_testbench(tb)
         sim.run()
         self.assertEqual(primed, [0] * PRIME_FRAMES)
+        # core time counter: the testbench's own count (frames 0..999 before
+        # the clear, after frame 1000's output), none over a frame, none late
+        self.assertEqual(tmax[0], max(cycles[:1001]))
+        self.assertEqual(tmax[1], max(cycles[1001:]))
+        self.assertEqual(tmax[2:], [0, 0])
         got = np.array(out)
         self.assertTrue(np.array_equal(got[:, 2:], got[:, :2]))     # out2 / out3 = out0 / out1 (main out)
         model = CutModel(buf=buf)

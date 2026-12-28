@@ -39,7 +39,9 @@ off). A rate key (lower octave) sets the slice, upper C / D / E change
 how it plays; a modifier alone loops 1 beat. Freeze holds an 85 ms
 grain; tape stop slows to a halt over 1 beat (or the rate key's length)
 and spins back up on release; beat repeat plays random 1/16 slices (or
-the rate key's) of the last bar.
+the rate key's) of the last bar; smear turns the last beat into a
+cloud of 4 overlapping grains per channel (1/32 grains, or the rate
+key's), slightly detuned, L and R apart.
 
     .. code-block:: text
 
@@ -47,7 +49,7 @@ the rate key's) of the last bar.
         C   1 bar   C#  1/2T      C   reverse     F   freeze
         D   1/2     D#  1/4T      D   half speed  G   tape stop
         E   1/4                   E   double      A   beat repeat
-        F   1/8     F#  1/8T                      B   (granular, later)
+        F   1/8     F#  1/8T                      B   smear
         G   1/16    G#  1/16T
         A   1/32    A#  1/32T
         B   1/64
@@ -114,6 +116,21 @@ class CutPeripheral(wiring.Component):
         """Samples per quarter note in use (MIDI clock or free tempo)."""
         value: csr.Field(csr.action.R, unsigned(20))
 
+    class CoreTime(csr.Register, access="r"):
+        """Longest core time since the last ``core_time_clear`` (60 MHz cycles,
+        input frame take -> its output) and the frames over 1250 cycles (one
+        48 kHz frame) since reset (saturating)."""
+        max: csr.Field(csr.action.R, unsigned(16))
+        over: csr.Field(csr.action.R, unsigned(16))
+
+    class CoreLate(csr.Register, access="r"):
+        """Input frames taken before the last one's output, since reset."""
+        value: csr.Field(csr.action.R, unsigned(16))
+
+    class CoreTimeClear(csr.Register, access="w"):
+        """Any write clears ``core_time.max``."""
+        value: csr.Field(csr.action.W, unsigned(1))
+
     def __init__(self, core=None):
         self.core = core
         # 8-bit address space: room for the FX parameter registers to come
@@ -125,6 +142,9 @@ class CutPeripheral(wiring.Component):
         self._status        = regs.add("status",         self.Status(),            offset=0x1C)
         self._fx_latch      = regs.add("fx_latch",       self.FxLatch(),           offset=0x20)
         self._beat          = regs.add("beat",           self.Beat(),              offset=0x24)
+        self._core_time     = regs.add("core_time",      self.CoreTime(),          offset=0x28)
+        self._core_late     = regs.add("core_late",      self.CoreLate(),          offset=0x2C)
+        self._core_clear    = regs.add("core_time_clear", self.CoreTimeClear(),    offset=0x30)
         self._bridge = csr.Bridge(regs.as_memory_map())
         super().__init__({
             "bus": In(csr.Signature(addr_width=regs.addr_width, data_width=regs.data_width)),
@@ -159,6 +179,15 @@ class CutPeripheral(wiring.Component):
                      self._status.f.ready.r_data.eq(st_ready),
                      self._fx_latch.f.value.r_data.eq(st_latch),
                      self._beat.f.value.r_data.eq(st_beat)]
+        st_tmax = Signal(16)
+        st_tover = Signal(16)
+        st_tlate = Signal(16)
+        m.d.sync += [st_tmax.eq(self.core.time_max), st_tover.eq(self.core.time_over),
+                     st_tlate.eq(self.core.time_late)]
+        m.d.comb += [self._core_time.f.max.r_data.eq(st_tmax),
+                     self._core_time.f.over.r_data.eq(st_tover),
+                     self._core_late.f.value.r_data.eq(st_tlate),
+                     self.core.time_clear.eq(self._core_clear.f.value.w_stb)]
 
         m.submodules.midi_ch_filt = midi_ch_filt = midi.MidiChannelFilter()
         wiring.connect(m, wiring.flipped(self.i_midi), midi_ch_filt.i)
@@ -229,7 +258,21 @@ class CutSoc(TiliquaSoc):
         # WARN: TiliquaSoc ends at 0x00000900
         self.cut_periph_base = 0x00001100
 
-        self.core = CutCore()
+        # TQCUT_SIM_HEADS=<n>[r|a]: PSRAM bandwidth experiment in the twin (phase 3),
+        # n extra read heads per channel, ``r`` = random delays, ``a`` = first
+        # head on the write pointer's cache line; TQCUT_SIM_CACHE=<words>: delay
+        # line cache size (capture.Capture)
+        heads = os.environ.get("TQCUT_SIM_HEADS", "")
+        cache = os.environ.get("TQCUT_SIM_CACHE", "")
+        cap_kw = {}
+        if heads:
+            cap_kw.update(extra_heads=int(heads.rstrip("ra")), extra_rand=heads.endswith("r"),
+                          extra_aligned=heads.endswith("a"))
+        if cache:
+            cap_kw.update(cache_words=int(cache))
+        if cap_kw:
+            print(f"tq_cut: PSRAM experiment, {cap_kw}")
+        self.core = CutCore(capture_kwargs=cap_kw)
         self.psram_periph.add_master(self.core.bus)       # capture buffers
         self.cut_periph = CutPeripheral()
         # parameter bus indices / defaults for the firmware (single source:
@@ -254,6 +297,11 @@ class CutSoc(TiliquaSoc):
         # the ADC FIFO write and DAC FIFO read happen here). The harness models
         # both FIFOs from it to count stalls (dropped / late samples).
         self.sim_codec_frm  = Signal()
+        # Simulation only: PSRAM bus taps (bandwidth, phase 3): the capture's
+        # bus (cyc, stb, ack, we) and the PSRAM's shared bus after the SoC
+        # arbiter (cyc, stb, ack, we; CPU + framebuffer + capture)
+        self.sim_bus_cut    = Signal(4)
+        self.sim_bus_all    = Signal(4)
 
         # now we can freeze the memory map
         self.finalize_csr_bridge()
@@ -321,6 +369,9 @@ class CutSoc(TiliquaSoc):
                 pmod0.o_cal.ready.eq(core.i.ready),
                 core.i.payload.as_value().eq(self.sim_audio_in),
                 self.sim_adc_stb.eq(pmod0.o_cal.valid & core.i.ready),
+                self.sim_bus_cut.eq(Cat(core.bus.cyc, core.bus.stb, core.bus.ack, core.bus.we)),
+                self.sim_bus_all.eq(Cat(self.psram_periph.shared_bus.cyc, self.psram_periph.shared_bus.stb,
+                                        self.psram_periph.shared_bus.ack, self.psram_periph.shared_bus.we)),
                 self.sim_codec_frm.eq(pmod0.i2stdm.strobe &
                                       (pmod0.i2stdm.channel == pmod0.i2stdm.N_CHANNELS - 1)),
             ]
@@ -369,6 +420,8 @@ def cut_sim_ports(fragment):
         "audio_in":  (fragment.sim_audio_in,  None),
         "adc_stb":   (fragment.sim_adc_stb,   None),
         "codec_frm": (fragment.sim_codec_frm, None),
+        "bus_cut":   (fragment.sim_bus_cut,   None),
+        "bus_all":   (fragment.sim_bus_all,   None),
     })
     return ports
 

@@ -15,7 +15,8 @@ Usage (from ``gateware/``)::
 MIDI clock at that tempo. Scenes (``SCENES``): lists of (start beat, length
 in beats, keys); keys are note names of the two performance octaves:
 ``C`` .. ``B`` the lower (rates), ``C'`` .. ``B'`` the upper (``C'`` reverse,
-``D'`` half, ``E'`` double), all held for the step. ``--script`` takes the same as a text file,
+``D'`` half, ``E'`` double, ``F'`` freeze, ``G'`` tape stop, ``A'`` beat
+repeat, ``B'`` smear), all held for the step. ``--script`` takes the same as a text file,
 one step per line: ``<start> <beats> <key> [<key> ...]``.
 """
 
@@ -61,6 +62,17 @@ SCENES = {
         (38, 6, ["C", "G'"]),         # 1-bar tape stop
         (48, 4, ["A'", "E'"]),        # repeats an octave up
         (54, 2, ["A'"]), (56, 2, ["A'", "F'"]),   # repeat, then freeze pressed over it (last wins)
+    ],
+    # phase 3: granular smear (fits 30 s at up to 128 bpm)
+    "smear": [
+        (4, 6, ["B'"]),               # smear, 1/32 grains
+        (12, 4, ["G", "B'"]),         # 1/16 grains
+        (18, 4, ["C", "B'"]),         # longest grains (clamped to 8192)
+        (24, 4, ["B", "B'"]),         # shortest grains (1/64 -> 512)
+        (30, 4, ["B'", "D'"]),        # an octave down
+        (36, 4, ["B'", "E'"]),        # an octave up
+        (42, 4, ["B'", "C'"]),        # reversed grains
+        (48, 6, ["B'"]), (51, 3, ["A'"]),   # smear, beat repeat over it, back to smear
     ],
     # quick rate changes while held: retrigger seams
     "rolls": [(4 + 2 * k, 1, [["E", "F", "G", "A"][k % 4]]) for k in range(24)],

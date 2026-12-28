@@ -32,6 +32,10 @@ use static_cell::StaticCell;
 use embassy_embedded_hal::flash::partition::BlockingPartition;
 
 pub const TICK_PERIOD_MS: u32 = 5;
+/// core time report on the serial log (`core: …`): one per window while a
+/// key acts or when the boot max rises, else one per CORE_TIME_IDLE_MS
+const CORE_TIME_WINDOW_MS: u32 = 1_000;
+const CORE_TIME_IDLE_MS: u32 = 60_000;
 
 // Fixed menu appearance.
 const HUE: u8 = 10;
@@ -161,6 +165,22 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
             app.ui.opts.cut.status.value.push_str(&text).ok();
         }
 
+        // core time: max per window, since boot (main loop logs it)
+        let (t, over, late) = app.cut.core_time();
+        app.core_win = app.core_win.max(t);
+        app.core_all = app.core_all.max(t);
+        app.core_keys |= keys != 0;
+        if app.uptime_ms % CORE_TIME_WINDOW_MS == 0 {
+            if app.core_keys || app.core_all > app.core_logged
+                    || app.uptime_ms % CORE_TIME_IDLE_MS == 0 {
+                app.core_log = Some(CoreTime { win: app.core_win, all: app.core_all, over, late,
+                                               keys: app.core_keys });
+                app.core_logged = app.core_all;
+            }
+            app.core_win = 0;
+            app.core_keys = false;
+        }
+
         let opts = &app.ui.opts;
         app.params.update(&mut app.cut, opts);
         app.cut.set_midi_channel_filter(opts.midi.channel.value.to_filter());
@@ -228,6 +248,27 @@ struct App {
     uptime_ms: u32,
     // raw MIDI words for the `serial-debug` dump, printed by the main loop
     midi_log: heapless::Deque<u32, 16>,
+    // core time (60 MHz cycles): this window's max, since boot; the report
+    core_win: u16,
+    core_all: u16,
+    core_log: Option<CoreTime>,
+    core_logged: u16,
+    core_keys: bool,
+}
+
+#[derive(Clone, Copy)]
+struct CoreTime {
+    win: u16,
+    all: u16,
+    over: u16,
+    late: u16,
+    keys: bool,
+}
+
+/// 60 MHz cycles -> (µs, tenths)
+fn cycles_us(c: u16) -> (u32, u32) {
+    let t = (c as u32 * 10 + 30) / 60;
+    (t / 10, t % 10)
 }
 
 impl App {
@@ -244,6 +285,11 @@ impl App {
             cc_key,
             uptime_ms: 0,
             midi_log: heapless::Deque::new(),
+            core_win: 0,
+            core_all: 0,
+            core_log: None,
+            core_logged: 0,
+            core_keys: false,
         }
     }
 }
@@ -379,6 +425,15 @@ fn main() -> ! {
             });
             for w in midi_words.iter() {
                 info!("midi: 0x{:x} 0x{:x} 0x{:x}", w & 0xFF, (w >> 8) & 0xFF, (w >> 16) & 0xFF);
+            }
+
+            // core time report (CORE_TIME_WINDOW_MS), queued by the tick ISR
+            let core_log = critical_section::with(|cs| app.borrow_ref_mut(cs).core_log.take());
+            if let Some(c) = core_log {
+                let (wu, wt) = cycles_us(c.win);
+                let (au, at) = cycles_us(c.all);
+                info!("core: max {}.{} us (1 s{}), {}.{} us (boot), {} over 20.8 us, {} late",
+                      wu, wt, if c.keys { ", keys" } else { "" }, au, at, c.over, c.late);
             }
 
             if save_opts {

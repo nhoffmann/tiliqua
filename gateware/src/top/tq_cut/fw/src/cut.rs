@@ -44,6 +44,17 @@ impl Cut {
         self.registers.beat().read().value().bits()
     }
 
+    /// Core time: the longest since the last call (60 MHz cycles, input frame
+    /// take -> its output; this call clears it), the frames over one 48 kHz
+    /// frame (1250 cycles) and the input frames taken before the previous
+    /// one's output, both since reset.
+    pub fn core_time(&mut self) -> (u16, u16, u16) {
+        let r = self.registers.core_time().read();
+        self.registers.core_time_clear().write(|w| w.value().bit(true));
+        let late = self.registers.core_late().read().value().bits();
+        (r.max().bits(), r.over().bits(), late)
+    }
+
     /// None = all channels, Some(1..16) = one channel.
     pub fn set_midi_channel_filter(&mut self, channel: Option<u8>)  {
         let value = channel.unwrap_or(0);

@@ -15,7 +15,7 @@ from tiliqua.midi.types import MidiMessage
 
 from top.tq_cut.block_render import SimPSRAM
 from top.tq_cut.capture import FREEZE, REVERSE, STUTTER, TAPE
-from top.tq_cut.core import CutCore, CutModel, FREE_BEAT
+from top.tq_cut.core import CutCore, CutModel, FREE_BEAT, PRIME_FRAMES
 from top.tq_cut.midi_in import CutMidi
 from tiliqua.midi.types import Status
 
@@ -23,7 +23,7 @@ from top.tq_cut.perf import CLOCK_TIMEOUT, LEN_MAX, CutKeys, CutKeysModel, PerfC
 
 C, Cs, D, Ds, E, F, Fs, G, Gs, A, As, B = range(12)      # lower octave: rates
 REV, HALF, DBL = 12, 14, 16                              # upper C, D, E
-FRZ, TAP, REP = 17, 19, 21                               # upper F, G, A
+FRZ, TAP, REP, SMR = 17, 19, 21, 23                      # upper F, G, A, B
 BEAT = 24000
 
 
@@ -88,7 +88,7 @@ class KeyRuleTests(unittest.TestCase):
         self.assertEqual(rt, [0, 0, 1, 0, 1, 0, 0, 1, 0])
 
     def test_unbuilt_keys_do_nothing(self):
-        out = run_model([bits(13, 15, 18, 20, 22, 23)])[-1]
+        out = run_model([bits(13, 15, 18, 20, 22)])[-1]
         self.assertEqual(out["active"], 0)
 
     def test_effect_keys(self):
@@ -113,6 +113,25 @@ class KeyRuleTests(unittest.TestCase):
                          [(STUTTER, 1), (FREEZE, 0), (TAPE, 0), (STUTTER, 1), (FREEZE, 0)])
         self.assertEqual([o["retrig"] for o in out], [0, 1, 1, 1, 1])
 
+    def test_smear_key(self):
+        # upper B alone: smear, 1/32 grains; a rate key sets the grain; modifiers stack
+        out = run_model([bits(SMR)])[-1]
+        self.assertEqual((out["active"], out["smear"], out["repeat"], out["mode"], out["length"]),
+                         (1, 1, 0, STUTTER, BEAT // 8))
+        self.assertEqual(run_model([bits(SMR, 7)])[-1]["length"], BEAT // 4)     # + lower G: 1/16
+        out = run_model([bits(SMR, 12, 16)])[-1]                                 # + reverse, double
+        self.assertEqual((out["smear"], out["mode"], out["speed"]), (1, REVERSE, 512))
+
+    def test_smear_is_the_highest_effect(self):
+        # last pressed wins; on its release the highest held (smear) takes over
+        seq = [bits(FRZ), bits(FRZ, SMR), bits(FRZ, SMR, REP), bits(FRZ, SMR), bits(FRZ)]
+        out = run_model(seq)
+        self.assertEqual([(o["smear"], o["repeat"], o["mode"]) for o in out],
+                         [(0, 0, FREEZE), (1, 0, STUTTER), (0, 1, STUTTER), (1, 0, STUTTER),
+                          (0, 0, FREEZE)])
+        # every change of effect retriggers
+        self.assertEqual([o["retrig"] for o in out], [0, 1, 1, 1, 1])
+
 
 def run_keys_block(seq, beats):
     dut = CutKeys()
@@ -128,6 +147,7 @@ def run_keys_block(seq, beats):
             ctx.set(dut.tick, 0)
             out.append(dict(active=ctx.get(dut.active), retrig=ctx.get(dut.retrig),
                             mode=ctx.get(dut.mode), repeat=ctx.get(dut.repeat),
+                            smear=ctx.get(dut.smear),
                             length=ctx.get(dut.length), span=ctx.get(dut.span),
                             speed=ctx.get(dut.speed)))
             await ctx.tick()
@@ -303,11 +323,16 @@ class CoreTests(unittest.TestCase):
         top.submodules.core = core
         top.submodules.psram = psram = SimPSRAM(storage_words=1 << 20)
         wiring.connect(top, core.bus, psram.bus)
-        out, keys_at = [], []
+        out, keys_at, primed, cycles, tmax = [], [], [], [], []
 
         async def tb(ctx):
             ctx.set(core.o.ready, 1)
             while not ctx.get(core.capture.ready):
+                await ctx.tick()
+            # the DAC FIFO prime: PRIME_FRAMES silent frames, then nothing
+            for _ in range(8):
+                if ctx.get(core.o.valid):
+                    primed.append(ctx.get(core.o.payload.as_value()))
                 await ctx.tick()
             for k in range(n):
                 for msg in events.get(k, []):
@@ -323,16 +348,35 @@ class CoreTests(unittest.TestCase):
                     await ctx.tick()
                 await ctx.tick()
                 ctx.set(core.i.valid, 0)
+                c = 0
                 while not ctx.get(core.o.valid):
                     await ctx.tick()
+                    c += 1
+                cycles.append(c)
                 pl = ctx.get(core.o.payload.as_value())
                 out.append([to_signed(pl), to_signed(pl >> 16), to_signed(pl >> 32), to_signed(pl >> 48)])
                 await ctx.tick()
+                if k == 1000:
+                    # the window max so far; clear it (as the firmware does)
+                    tmax.append(ctx.get(core.time_max))
+                    ctx.set(core.time_clear, 1)
+                    await ctx.tick()
+                    ctx.set(core.time_clear, 0)
+            await ctx.tick()
+            tmax.append(ctx.get(core.time_max))
+            tmax.append(ctx.get(core.time_over))
+            tmax.append(ctx.get(core.time_late))
 
         sim = Simulator(top)
         sim.add_clock(1 / 60e6)
         sim.add_testbench(tb)
         sim.run()
+        self.assertEqual(primed, [0] * PRIME_FRAMES)
+        # core time counter: the testbench's own count (frames 0..999 before
+        # the clear, after frame 1000's output), none over a frame, none late
+        self.assertEqual(tmax[0], max(cycles[:1001]))
+        self.assertEqual(tmax[1], max(cycles[1001:]))
+        self.assertEqual(tmax[2:], [0, 0])
         got = np.array(out)
         self.assertTrue(np.array_equal(got[:, 2:], got[:, :2]))     # out2 / out3 = out0 / out1 (main out)
         model = CutModel(buf=buf)

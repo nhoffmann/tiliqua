@@ -43,6 +43,7 @@
 //   CUT_DURATION_MS length of the recording / MIDI script after the start mark.
 //   CUT_START_DELAY_MS  start mark = firmware boot message + this delay (default 300).
 //   CUT_NO_VIDEO    if set: don't write BMP frames (faster, less disk).
+//   CUT_TRACE_US    if set: print every frame whose core time is above this (us).
 //
 // The start mark is the firmware's `Hello from TQ-CUT!` UART line plus the
 // delay, so options are applied before the first MIDI byte, as on hardware.
@@ -290,6 +291,15 @@ int main(int argc, char** argv) {
     double max_proc_us = 0;
     long n_proc = 0, n_proc_late = 0, max_dac_level = 0;
     std::vector<long> late_frames;  // first few outputs that left after the next input was taken
+    std::vector<float> proc_us;     // every frame's core time (percentiles)
+    const double trace_us = getenv("CUT_TRACE_US") ? atof(getenv("CUT_TRACE_US")) : 0;
+    // PSRAM bus taps (sync cycles while recording): shared bus busy, capture
+    // bus busy, capture transactions (cyc high .. low): wait to the first ack
+    // and length, reads and writes apart
+    long cyc_total = 0, cyc_all_busy = 0, cyc_cut_busy = 0;
+    bool cut_cyc_prev = false, cut_acked = false, cut_we = false;
+    long cut_t0 = 0;
+    std::vector<int> cut_wait[2], cut_len[2];
 
     const uint64_t t0_ps = contextp->time();
     uint64_t k_sync = 1, k_dvi = 1, k_audio = 1;
@@ -369,6 +379,10 @@ int main(int argc, char** argv) {
                             const double us = (next - take_t.front()) / 1e6;
                             take_t.pop_front();
                             max_proc_us = std::max(max_proc_us, us);
+                            proc_us.push_back((float)us);
+                            if (trace_us > 0 && us > trace_us)
+                                printf("sim_cut: slow frame %ld %.2f us at %.3f ms\n", n_proc, us,
+                                       (next / 1000 - t_start_ns) / 1e6);
                             // the next input frame was already taken
                             if (!take_t.empty()) {
                                 if (late_frames.size() < 8) late_frames.push_back(n_proc);
@@ -391,6 +405,21 @@ int main(int argc, char** argv) {
                             if (rec_on) take_t.push_back(next);
                         }
                     }
+                }
+                // PSRAM bus taps (bit 0 cyc, 1 stb, 2 ack, 3 we)
+                if (rec_on) {
+                    const unsigned bc = top->bus_cut, ba = top->bus_all;
+                    cyc_total++;
+                    if (ba & 1) cyc_all_busy++;
+                    const bool cyc = bc & 1;
+                    if (cyc) cyc_cut_busy++;
+                    if (cyc && !cut_cyc_prev) { cut_t0 = cyc_total; cut_acked = false; cut_we = (bc >> 3) & 1; }
+                    if (cyc && (bc & 4) && !cut_acked) {
+                        cut_acked = true;
+                        cut_wait[cut_we].push_back((int)(cyc_total - cut_t0));
+                    }
+                    if (!cyc && cut_cyc_prev) cut_len[cut_we].push_back((int)(cyc_total - cut_t0));
+                    cut_cyc_prev = cyc;
                 }
                 // input payload: the model FIFO's head (an empty FIFO keeps the last)
                 if (!adc_q.empty()) top->audio_in = in_frame(adc_q.front().idx);
@@ -459,6 +488,28 @@ int main(int argc, char** argv) {
             printf("sim_cut: late outputs (first):");
             for (long f : late_frames) printf(" %ld", f);
             printf("\n");
+        }
+        if (!proc_us.empty()) {
+            std::vector<float> v = proc_us;
+            std::sort(v.begin(), v.end());
+            auto pct = [&](double q) { return v[std::min(v.size() - 1, (size_t)(q * v.size()))]; };
+            double sum = 0; for (float f : v) sum += f;
+            printf("sim_cut: core time us: mean %.2f, p50 %.2f, p90 %.2f, p99 %.2f, p99.9 %.2f, max %.2f\n",
+                   sum / v.size(), pct(0.5), pct(0.9), pct(0.99), pct(0.999), v.back());
+        }
+        if (cyc_total) {
+            printf("sim_cut: PSRAM bus busy %.1f %% (capture %.1f %%) over %ld cycles\n",
+                   100.0 * cyc_all_busy / cyc_total, 100.0 * cyc_cut_busy / cyc_total, cyc_total);
+            for (int w = 0; w < 2; w++) {
+                std::vector<int> a = cut_wait[w], b = cut_len[w];
+                if (a.empty()) continue;
+                std::sort(a.begin(), a.end()); std::sort(b.begin(), b.end());
+                double sa = 0, sb = 0; for (int x : a) sa += x; for (int x : b) sb += x;
+                printf("sim_cut: capture %s bursts %zu (%.2f per frame): wait to 1st ack cycles mean %.1f p99 %d max %d; "
+                       "length mean %.1f p99 %d max %d\n", w ? "write" : "read", a.size(),
+                       (double)a.size() / std::max<long>(1, n_proc), sa / a.size(), a[a.size() * 99 / 100], a.back(),
+                       sb / b.size(), b.empty() ? 0 : b[b.size() * 99 / 100], b.empty() ? 0 : b.back());
+            }
         }
         if (adc_drops)
             printf("sim_cut: WARNING %ld input frames dropped (ADC FIFO full), first: input frame %ld\n",

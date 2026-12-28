@@ -7,7 +7,8 @@ lengths.
 Key -> action (draft layout; the per-key assignment / depth editor comes
 later). Held keys override the menu value of the parameters listed; release
 returns to the menu value. Several keys stack; for the same parameter the
-higher key wins. Click-free switching comes from the blocks themselves (vocoder level slews, delay freeze fades, vocoder freeze holds, gate chop edges).
+higher key wins, except that a function action gets the value after the lower keys
+(E + F: +12 then -12). Click-free switching comes from the blocks themselves (vocoder level slews, delay freeze fades, vocoder freeze holds, gate chop edges).
 
     key  action                     overrides
     C    delay freeze               dly_freeze = 1
@@ -15,15 +16,19 @@ higher key wins. Click-free switching comes from the blocks themselves (vocoder 
                                     goes into the delay only while the key acts)
     D    delay runaway              dly_feedback = max(menu, 110 %)
     D#   delay time / 2             dly_time >> 1 (core.py, after the in1 time)
-    E    + octave above             one more stack slot at +1 octave (core.py,
-    F    + octave below             ``stack_keys``; -1 octave for F; cut at 5 slots)
+    E    carrier octave up          car_transpose + 12
+    F    carrier octave down        car_transpose - 12 (E + F: no change)
     F#   vocoder band freeze        voc_freeze = 1
-    G    vocoder full wet           voc_dry_level = 0
+    G    whisper                    carrier noise only: car_saw_en = car_pulse_en = 0,
+                                    car_sub_gain = 0, car_noise_gain = 1.0,
+                                    car_level x4 (noise is quieter than a saw)
     G#   chord hold                 tracker ``hold`` (a second sustain pedal)
-    A    carrier octave down        car_transpose - 12
-    A#   (free: filter sweep, not built)
+    A    formant up                 voc_shift + 3 (at most +15)
+    A#   lo-fi voice                lofi_on = 1 (``lofi.py``)
     B    gate chop 1/16             gate_chop = 1, gate_chop_period = 1/16
-Fixed layout (user, 2026-12-19: muscle memory). Every key also latches on a tap
+Fixed layout (user, 2026-12-19: muscle memory; v0.2, user 2026-12-27: E / F
+switch the carrier octave instead of adding stack octaves, G vocoder only and
+A octave down replaced by G whisper, A formant up, A# lo-fi). Every key also latches on a tap
 (midi_in.py). Removed earlier: stutter / reverse (C# D D#, 2026-12-07),
 distortion boost / bitcrush (E F, 2026-12-19).
 Synced lengths: ``PerfClock`` counts samples between MIDI clock ticks (24 per
@@ -92,7 +97,6 @@ def sync_lengths_model(period, valid, menu16):
 
 RUNAWAY = 36045                 # delay feedback 1.1 (Q15): echoes build up
 KEY_TIME_HALF = 3               # D#: core.py
-KEY_OCT_UP, KEY_OCT_DOWN = 4, 5 # E, F: stack_keys
 KEY_HOLD = 8                    # G#: tracker hold
 
 # key index (note % 12) -> list of (param name, value); value: a constant, a
@@ -101,11 +105,29 @@ ACTIONS = {
     0: [("dly_freeze", 1)],
     1: [("dly_send", 1)],
     2: [("dly_feedback", lambda v: _at_least(v, RUNAWAY))],
+    4: [("car_transpose", lambda v: v + 12)],
+    5: [("car_transpose", lambda v: v - 12)],
     6: [("voc_freeze", 1)],
-    7: [("voc_dry_level", 0)],
-    9: [("car_transpose", lambda v: v - 12)],
+    7: [("car_saw_en", 0), ("car_pulse_en", 0), ("car_sub_gain", 0), ("car_noise_gain", 1 << 15),
+        ("car_level", lambda v: _times4(v))],
+    9: [("voc_shift", lambda v: _at_most(v + FORMANT_UP, 15))],
+    10: [("lofi_on", 1)],
     11: [("gate_chop", 1), ("gate_chop_period", "s16")],
 }
+
+
+FORMANT_UP = 3
+
+
+def _at_most(v, c):
+    return min(v, c) if isinstance(v, int) else Mux(v > c, c, v)
+
+
+def _times4(v):
+    # car_level is 16 bits unsigned: saturate
+    if isinstance(v, int):
+        return min(v << 2, 0xFFFF)
+    return Mux(v >= 1 << 14, 0xFFFF, v << 2)
 
 
 def _at_least(v, c):
@@ -131,7 +153,7 @@ def apply_overrides(m, keys, base, lengths):
         for k in sorted(ACTIONS):
             for name, val in ACTIONS[k]:
                 if name == p:
-                    v = Mux(keys[k], _value(val, sig, lengths), v)
+                    v = Mux(keys[k], _value(val, v, lengths), v)
         eff = Signal.like(sig, name=f"eff_{p}")
         m.d.comb += eff.eq(v)
         out[p] = eff
@@ -145,42 +167,5 @@ def perf_model(keys, base, lengths):
         if keys >> k & 1:
             for name, val in ACTIONS[k]:
                 if name in out:
-                    out[name] = _value(val, base[name], lengths)
+                    out[name] = _value(val, out[name], lengths)
     return out
-
-
-def _add_slot(stack, octs, val, n_slots):
-    """Model: one more stack slot at ``val`` octaves (if there is room)."""
-    if stack < n_slots:
-        octs = (octs & ~(7 << 3 * stack)) | ((val & 7) << 3 * stack)
-        stack += 1
-    return stack, octs
-
-
-def stack_keys_model(up, down, stack, octs, n_slots=5):
-    """E / F: the menu's stack (``midi_stack``, ``midi_octs``) plus +1 / -1 octave."""
-    stack = min(stack, n_slots)
-    if up:
-        stack, octs = _add_slot(stack, octs, 1, n_slots)
-    if down:
-        stack, octs = _add_slot(stack, octs, -1, n_slots)
-    return stack, octs
-
-
-def stack_keys(m, up, down, stack, octs, n_slots=5):
-    """Hardware of ``stack_keys_model``: returns (stack, octs) signals."""
-    st = Signal.like(stack, name="sk_stack0")
-    m.d.comb += st.eq(Mux(stack > n_slots, n_slots, stack))
-    oc = octs
-    for j, (en, val) in enumerate(((up, 1), (down, -1))):
-        st2 = Signal.like(stack, name=f"sk_stack{j + 1}")
-        oc2 = Signal.like(octs, name=f"sk_octs{j + 1}")
-        m.d.comb += [st2.eq(st), oc2.eq(oc)]
-        with m.If(en & (st < n_slots)):
-            m.d.comb += st2.eq(st + 1)
-            with m.Switch(st):
-                for i in range(n_slots):
-                    with m.Case(i):
-                        m.d.comb += oc2[3 * i:3 * i + 3].eq(val & 7)
-        st, oc = st2, oc2
-    return st, oc

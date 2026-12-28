@@ -42,7 +42,8 @@ class TableTests(unittest.TestCase):
         self.assertTrue(all(len(p) <= 24 for _, p in t))
         for must in ("gate_threshold", "comp_makeup", "voc_shift", "dly_feedback", "lim_threshold",
                      "voc_dry_level", "lim_makeup", "car_src", "body_level", "body_follow",
-                     "body_drive", "dly_send", "car_even", "perf_mask", "gate_cv_step"):
+                     "body_drive", "dly_send", "car_even", "perf_mask", "gate_cv_step",
+                     "slap_time", "slap_level", "lofi_on"):
             self.assertIn(must, names)
 
 
@@ -51,8 +52,8 @@ class ChainTests(unittest.TestCase):
 
     def test_chain_matches_model(self):
         """Whole chain, driven hard (heavy compression, band
-        shift, bass channel half following the voice, saturation, hot mix into
-        the limiter); delay transparent."""
+        shift, lo-fi, slapback, bass channel half following the voice, saturation, hot mix
+        into the limiter); delay transparent."""
         n = 12000
         frames = np.zeros((n, 4), dtype=np.int64)
         frames[:, 0] = voice_like(n)
@@ -60,7 +61,7 @@ class ChainTests(unittest.TestCase):
         frames[:, 2] = saw(n)
         params = dict(car_src=1, dly_level=0,
                       gate_threshold=300, comp_slope=230, comp_makeup=400,
-                      voc_shift=2,
+                      voc_shift=2, slap_time=700, slap_level=20000, lofi_on=1,
                       voc_dry_level=10000, voc_level=70000, lim_makeup=-80,
                       body_level=1 << 15, body_follow=1 << 14, body_drive=1 << 13)
         y, rec = block_render.render("top.tq_vx.core:VxCore", frames.astype(np.int16),
@@ -88,7 +89,7 @@ class ChainTests(unittest.TestCase):
 class KeyMaskTests(unittest.TestCase):
 
     def test_masked_keys_do_not_act(self):
-        """Key G (vocoder full wet: dry level 0) works, unless perf_mask blocks it."""
+        """Key E (carrier octave up) works, unless perf_mask blocks it."""
         dut = VxCore()
         dut.fx_keys = keys = Signal(12)      # instead of the MIDI block's
         got = {}
@@ -101,25 +102,26 @@ class KeyMaskTests(unittest.TestCase):
                 await ctx.tick()
                 ctx.set(dut.param.valid, 0)
                 await ctx.tick()
-            await param("voc_dry_level", 16384)
-            for name, k, mask in (("free", 0, 0xFFF), ("held", 1 << 7, 0xFFF),
-                                  ("masked", 1 << 7, 0xFFF & ~(1 << 7)), ("other", 1 << 0, 0xF7F)):
+            await param("car_transpose", 3)
+            for name, k, mask in (("free", 0, 0xFFF), ("held", 1 << 4, 0xFFF),
+                                  ("masked", 1 << 4, 0xFFF & ~(1 << 4)), ("other", 1 << 0, 0xFEF)):
                 await param("perf_mask", mask)
                 ctx.set(keys, k)
                 await ctx.tick().repeat(3)
-                got[name] = (ctx.get(dut.vocoder.dry_level), ctx.get(dut.delay.freeze))
+                got[name] = (ctx.get(dut.carrier.transpose), ctx.get(dut.delay.freeze))
 
         sim = Simulator(dut)
         sim.add_clock(1 / 60e6)
         sim.add_testbench(tb)
         sim.run()
-        self.assertEqual(got["held"][0], 0)
+        self.assertEqual(got["held"][0], 15)
         self.assertEqual(got["masked"], got["free"])
-        self.assertEqual(got["free"][0], 16384)
-        self.assertEqual(got["other"], (16384, 1))
+        self.assertEqual(got["free"][0], 3)
+        self.assertEqual(got["other"], (3, 1))
 
     def test_new_keys_reach_the_blocks(self):
-        """C# D D# E F G# A (2026-12-19): send, feedback, time / 2, stack, hold, transpose."""
+        """C# D D# E F G#: send, feedback, time / 2, octave up / down (v0.2: no longer
+        stack octaves), hold."""
         dut = VxCore(overrides={"dly_send": 0, "dly_feedback": 13107, "dly_time": 24000,
                                 "midi_stack": 1, "midi_octs": 0o3, "car_transpose": 2})
         dut.fx_keys = keys = Signal(12)
@@ -136,13 +138,44 @@ class KeyMaskTests(unittest.TestCase):
             ctx.set(keys, 0b1100111110)
             await ctx.tick().repeat(3)
             got["all"] = read(ctx)
+            for name, k in (("up", 1 << 4), ("down", 1 << 5)):
+                ctx.set(keys, k)
+                await ctx.tick().repeat(3)
+                got[name] = read(ctx)
 
         sim = Simulator(dut)
         sim.add_clock(1 / 60e6)
         sim.add_testbench(tb)
         sim.run()
         self.assertEqual(got["none"], (0, 13107, 24000, 1, 0o3, 0, 2))
-        self.assertEqual(got["all"], (1, 36045, 12000, 3, 0o713, 1, -10))
+        self.assertEqual(got["all"], (1, 36045, 12000, 1, 0o3, 1, 2), "E + F cancel")
+        self.assertEqual(got["up"][6], 14)
+        self.assertEqual(got["down"][6], -10)
+
+    def test_whisper_formant_lofi_keys(self):
+        """G whisper, A formant up, A# lo-fi (v0.2)."""
+        dut = VxCore(overrides={"car_level": 8192, "voc_shift": -1})
+        dut.fx_keys = keys = Signal(12)
+        got = {}
+
+        def read(ctx):
+            c = dut.carrier
+            return (ctx.get(c.saw_en), ctx.get(c.noise_gain), ctx.get(c.level),
+                    ctx.get(dut.vocoder.shift), ctx.get(dut.lofi.on))
+
+        async def tb(ctx):
+            await ctx.tick().repeat(3)
+            got["none"] = read(ctx)
+            ctx.set(keys, 1 << 7 | 1 << 9 | 1 << 10)
+            await ctx.tick().repeat(3)
+            got["all"] = read(ctx)
+
+        sim = Simulator(dut)
+        sim.add_clock(1 / 60e6)
+        sim.add_testbench(tb)
+        sim.run()
+        self.assertEqual(got["none"], (1, 0, 8192, -1, 0))
+        self.assertEqual(got["all"], (0, 1 << 15, 32768, 2, 1))
 
 
 if __name__ == "__main__":

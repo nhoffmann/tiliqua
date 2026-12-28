@@ -4,7 +4,7 @@ TQ-VX audio core (phase 4, step 1): the phase 2 blocks as one chain.
 
     in0 (mic) -> gate -> compressor -> vocoder (voice; out0 = vocoder + dry mix)
     carrier (internal, or in2 with car_src) -> vocoder (carrier)
-        -> delay -> body (bass channel + saturation, ``body.py``)
+        -> lo-fi (``lofi.py``) -> slapback (block RAM, ``slap.py``) -> delay -> body (bass channel + saturation, ``body.py``)
         -> limiter (makeup = master level) -> out3
 
     out0 = carrier, out1 = vocal envelope CV (0 .. 5 V), out2 = gate CV (5 V
@@ -41,8 +41,10 @@ from top.tq_vx.dtime import DelayTimeCtl
 from top.tq_vx.dynamics import COMP_DEFAULTS, LIMIT_DEFAULTS, PARAMS as DYN_PARAMS, DynamicsBank
 from top.tq_vx.gate import NoiseGate
 from top.tq_vx.midi_in import VxMidi
-from top.tq_vx.perf import (KEY_HOLD, KEY_OCT_DOWN, KEY_OCT_UP, KEY_TIME_HALF, PerfClock,
-                            apply_overrides, overridden_params, stack_keys, sync_lengths)
+from top.tq_vx.perf import (KEY_HOLD, KEY_TIME_HALF, PerfClock, apply_overrides, overridden_params,
+                            sync_lengths)
+from top.tq_vx.lofi import Lofi
+from top.tq_vx.slap import Slapback
 from top.tq_vx.vocoder import Vocoder
 
 DELAY_BASE = 0x800000           # PSRAM byte offsets (upper 8 MiB, as the stock sampler)
@@ -74,7 +76,7 @@ class VxCore(wiring.Component):
     param: In(stream.Signature(ParamWrite))
     bus: Out(wishbone.Signature(addr_width=22, data_width=32, granularity=8, features={"bte", "cti"}))
 
-    TAPS = ("gate", "comp", "voc", "dly", "body", "gr0", "gr1")
+    TAPS = ("gate", "comp", "voc", "lofi", "slap", "dly", "body", "gr0", "gr1")
 
     def __init__(self, overrides=None, debug_taps=None):
         """``overrides``: {param name: initial value} instead of the block
@@ -88,6 +90,8 @@ class VxCore(wiring.Component):
         self.dyn = DynamicsBank([COMP_DEFAULTS, LIMIT_DEFAULTS])   # ch 0 compressor, ch 1 limiter
         self.carrier = Carrier()
         self.vocoder = Vocoder()
+        self.lofi = Lofi()
+        self.slap = Slapback()
         self.delay = DigitalDelay(max_delay=DELAY_LEN, base=DELAY_BASE)
         self.body = Body()
         self.car_src = Signal(init=0, name="car_src")             # 0 internal carrier, 1 in2
@@ -120,6 +124,8 @@ class VxCore(wiring.Component):
         block("car", self.carrier)
         t.append(("car_src", self.car_src))
         block("voc", self.vocoder)
+        block("lofi", self.lofi)
+        block("slap", self.slap)
         block("dly", self.delay)
         block("dtime", self.dtime)
         block("body", self.body)
@@ -131,7 +137,7 @@ class VxCore(wiring.Component):
 
     def elaborate(self, platform):
         m = Module()
-        for name in ("midi", "dtime", "gate", "dyn", "carrier", "vocoder", "delay", "body"):
+        for name in ("midi", "dtime", "gate", "dyn", "carrier", "vocoder", "lofi", "slap", "delay", "body"):
             m.submodules[name] = getattr(self, name)
 
         # parameter registers
@@ -155,9 +161,7 @@ class VxCore(wiring.Component):
         keys = Signal(12, name="perf_keys")
         m.d.comb += keys.eq(self.fx_keys & self.perf_mask)
         eff = apply_overrides(m, keys, {p: regs[p] for p in overridden_params()}, lengths)
-        # E / F: one more octave in the stack; G#: chord hold
-        eff["midi_stack"], eff["midi_octs"] = stack_keys(
-            m, keys[KEY_OCT_UP], keys[KEY_OCT_DOWN], regs["midi_stack"], regs["midi_octs"])
+        # G#: chord hold
         m.d.comb += self.midi.hold.eq(keys[KEY_HOLD])
 
         # delay time from in1 (CV / gate clock / MIDI clock), else the menu time
@@ -183,7 +187,7 @@ class VxCore(wiring.Component):
         wiring.connect(m, self.delay.bus, wiring.flipped(self.bus))
 
         g, dyn, car, v = self.gate, self.dyn, self.carrier, self.vocoder
-        dl, bd = self.delay, self.body
+        dl, bd, sl, lf = self.delay, self.body, self.slap, self.lofi
 
         # input frame: forks to the gate (in0) and the carrier tick; in2 kept
         # for the external carrier
@@ -219,7 +223,9 @@ class VxCore(wiring.Component):
             m.d.sync += carrier_s.eq(car_sel)
 
         # the vocoder's out0 is already the dry + vocoder mix (voc_dry_level)
-        wiring.connect(m, v.o, dl.i)
+        wiring.connect(m, v.o, lf.i)
+        wiring.connect(m, lf.o, sl.i)
+        wiring.connect(m, sl.o, dl.i)
         # body: delay output + held carrier / voice -> bass channel + saturation
         m.d.comb += [
             bd.i.valid.eq(dl.o.valid),
@@ -238,7 +244,7 @@ class VxCore(wiring.Component):
         # debug taps
         taps = {}
         for name, strm, lane in (("gate", g.o, None), ("comp", dyn.o_0, None),
-                                 ("voc", v.o, 0), ("dly", dl.o, 0), ("body", bd.o, 0)):
+                                 ("voc", v.o, 0), ("lofi", lf.o, 0), ("slap", sl.o, 0), ("dly", dl.o, 0), ("body", bd.o, 0)):
             if name in self.debug_taps:
                 r = Signal(signed(16), name=f"tap_{name}")
                 val = strm.payload.as_value() if lane is None else strm.payload[lane].as_value()
@@ -295,7 +301,7 @@ class ChainModel:
     ``car_src`` = 1 (carrier from in2)."""
 
     def __init__(self, params=None):
-        from top.tq_vx import body, delay, dynamics, gate, vocoder
+        from top.tq_vx import body, delay, dynamics, gate, lofi, slap, vocoder
         self.p = dict(params or {})
         assert self.p.get("car_src", 0) == 1, "ChainModel needs the external carrier (car_src = 1)"
 
@@ -307,6 +313,8 @@ class ChainModel:
         self.comp = dynamics.DynamicsModel(dynamics.COMP_DEFAULTS, **sub("comp"))
         self.voc = vocoder.VocoderModel()
         self.voc.p.update(sub("voc"))
+        self.lofi = lofi.LofiModel(**sub("lofi"))
+        self.slap = slap.SlapModel(**sub("slap"))
         self.dly = delay.DelayModel(DELAY_LEN, **sub("dly"))
         self.body = body.BodyModel(**sub("body"))
         self.lim = dynamics.DynamicsModel(dynamics.LIMIT_DEFAULTS, **sub("lim"))
@@ -318,6 +326,8 @@ class ChainModel:
         y, _ = self.comp.step(y)
         voice, carrier = y, in2         # held in the core when the stage hands them on
         y, _, _ = self.voc.step(y, in2)
+        y, _ = self.lofi.step(y)
+        y, _ = self.slap.step(y)
         y, _ = self.dly.step(y)
         y, _, _ = self.body.step(y, carrier, voice)
         y, _ = self.lim.step(y)

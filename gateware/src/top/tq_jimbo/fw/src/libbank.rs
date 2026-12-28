@@ -199,9 +199,12 @@ pub fn get() -> Option<Bank> {
     Some(Bank { bytes, count: COUNT.load(Ordering::SeqCst), fields: FIELDS.load(Ordering::SeqCst) })
 }
 
+/// Length of the `pull` line: `pull: NN` + ` xxxx` per field.
+pub const PULL_LINE: usize = 16 + 5 * preset::N_FIELDS;
+
 /// The current sound as one log line for `pull`: `pull: <fields> <hex u16 LE ...>`
 /// (written to `buf`; the main loop logs it after a WRITE).
-pub fn pull_line(o: &Opts, buf: &mut heapless::String<200>) {
+pub fn pull_line(o: &Opts, buf: &mut heapless::String<PULL_LINE>) {
     use core::fmt::Write;
     buf.clear();
     let _ = write!(buf, "pull: {}", preset::N_FIELDS);

@@ -96,6 +96,7 @@ pub enum PresetBank {
     #[strum(serialize = "A")] A = 0,
     #[strum(serialize = "B")] B = 1,
     #[strum(serialize = "F")] F = 2,
+    #[strum(serialize = "G")] G = 3,
 }
 
 #[repr(u8)]
@@ -363,6 +364,7 @@ int_params!(EnvMsParams<u16>      { step: 1, min: 0, max: 2000, format: IntForma
 int_params!(BandShiftParams<i8>   { step: 1, min: -15, max: 15 });
 
 // Delay
+int_params!(SlapMsParams<u16>     { step: 5, min: 10, max: 170, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "ms" } });
 int_params!(DelayMsParams<u16>    { step: 10, min: 0, max: 21800, format: IntFormat::Scaled { divisor: 1, precision: 0, suffix: "ms" } });
 
 // MIDI
@@ -572,6 +574,9 @@ pub struct MixOpts {
     /// the ceiling, so more push = denser, not louder peaks
     #[option(0)]
     pub push: IntOption<MakeupParams>,
+    /// lo-fi voice (lofi.py, v0.2): telephone band, clip, 8-bit; also key A#
+    #[option]
+    pub lofi: EnumOption<OnOff>,
 }
 
 #[derive(OptionPage, Clone)]
@@ -596,6 +601,12 @@ pub struct DelayOpts {
     pub cv_max: IntOption<DelayMsParams>,
     #[option]
     pub ratio: EnumOption<SyncRatio>,
+    /// slapback (slap.py, v0.2): one short echo before the delay, so the
+    /// delay repeats it too; level 0 = off
+    #[option(100)]
+    pub slap_time: IntOption<SlapMsParams>,
+    #[option(0)]
+    pub slap_level: IntOption<PercentParams>,
 }
 
 // Main output (out3): level, then the limiter.

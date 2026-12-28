@@ -182,6 +182,8 @@ impl ParamWriter {
         self.put(vx, P_BODY_FOLLOW, v as i32, || pct(v, 32768));
         let v = if fx.body { o.mix.saturate.value } else { 0 };
         self.put(vx, P_BODY_DRIVE, v as i32, || pct(v, 32768));
+        let v = on(o.mix.lofi.value);
+        self.put(vx, P_LOFI_ON, v, || v);
 
         // Delay
         let e = &o.delay;
@@ -204,6 +206,11 @@ impl ParamWriter {
         self.put(vx, P_DTIME_T_MAX, v as i32, || ms_samples(v).clamp(1, (1 << 20) - 1));
         let v = e.ratio.value as i32;
         self.put(vx, P_DTIME_RATIO, v, || v);
+        // slapback: off with the delay (PERFORM)
+        let v = e.slap_time.value as u32;
+        self.put(vx, P_SLAP_TIME, v as i32, || ms_samples(v).clamp(1, (1 << 13) - 1));
+        let v = if fx.delay { e.slap_level.value } else { 0 };
+        self.put(vx, P_SLAP_LEVEL, v as i32, || pct(v, 32768));
 
         // Output: level, limiter (inf:1, instant attack)
         let u = &o.out;

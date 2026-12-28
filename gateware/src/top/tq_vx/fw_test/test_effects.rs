@@ -48,7 +48,7 @@ fn vocoder_off_leaves_the_voice() {
     assert_eq!(e.voc_level(&o), 0);
     assert_eq!(e.bass(&o), 0, "the bass plays the carrier's notes");
     assert_eq!(e.dry(&o), DRY_FALLBACK);
-    assert_eq!(e.key_mask() & (1 << 7), 0, "key G would mute the dry voice");
+    assert_eq!(e.key_mask() & 0x7F0, 0, "the vocoder keys E .. A# do nothing");
     o.mix.dry.value = 40;
     assert_eq!(e.dry(&o), 40, "a dry level of the sound's own stays");
 }
@@ -95,7 +95,10 @@ fn switches_are_part_of_a_preset_and_old_presets_load_with_all_on() {
     let drop = [o.perform.gate.key().value(), o.perform.comp.key().value(),
                 o.perform.vocoder.key().value(),
                 o.perform.delay.key().value(), o.perform.body.key().value(),
-                o.carrier.even_level.key().value(), o.gate.cv_ramp.key().value()];
+                o.carrier.even_level.key().value(), o.gate.cv_ramp.key().value(),
+                // v0.2 options: a v0.1 preset has none of them
+                o.delay.slap_time.key().value(), o.delay.slap_level.key().value(),
+                o.mix.lofi.key().value()];
     let (mut old, mut pos) = (vec![buf[0], 0], 2);
     while pos < n {
         let end = pos + 5 + buf[pos + 4] as usize;
@@ -108,6 +111,7 @@ fn switches_are_part_of_a_preset_and_old_presets_load_with_all_on() {
     assert_eq!(old[1], 53);
     assert!(preset::decode(&mut d, &old));
     assert!(d.perform.comp.value && d.perform.delay.value, "all on");
+    assert!(d.delay.slap_level.value == 0 && d.mix.lofi.value == OnOff::Off, "v0.1 preset: no slap, no lo-fi");
     assert_eq!(d.mix.push.value, 24, "the sound itself is there");
 }
 
@@ -156,20 +160,20 @@ fn key_names_and_actions() {
 fn fixed_key_layout() {
     let names: Vec<_> = (0..12).map(|k| key_action(k).map(|(n, _)| n)).collect();
     assert_eq!(names, [Some("delay freeze"), Some("delay throw"), Some("delay runaway"),
-                       Some("delay time / 2"), Some("add octave above"), Some("add octave below"),
-                       Some("vocoder freeze"), Some("vocoder only"), Some("chord hold"),
-                       Some("carrier octave down"), None, Some("gate chop")]);
+                       Some("delay time / 2"), Some("carrier octave up"), Some("carrier octave down"),
+                       Some("vocoder freeze"), Some("whisper"), Some("chord hold"),
+                       Some("formant up"), Some("lo-fi voice"), Some("gate chop")]);
     let mut o = Opts::default();
     o.perform.vocoder.value = false;
-    assert_eq!(Effects::of(&o).key_mask(), 0xFFF & !0x3F0, "E .. A act on the carrier");
+    assert_eq!(Effects::of(&o).key_mask(), 0xFFF & !0x7F0, "E .. A# act on the vocoder");
 }
 
 #[test]
-fn f5_dub_throws() {
+fn f5_dub_and_g8_throw() {
     for i in 0..crate::factory::N {
         let mut o = Opts::default();
         crate::factory::apply(&mut o, i);
-        let want = if i == 4 { DelaySend::Throw } else { DelaySend::Always };
+        let want = if i == 4 || i == 15 { DelaySend::Throw } else { DelaySend::Always };
         assert!(o.delay.send.value == want, "factory {i}");
     }
 }
@@ -179,7 +183,7 @@ fn key_strip_on_every_page() {
     let mut o = Opts::default();
     assert_eq!(key_strip(0, 0, &o, 44).as_str(), "");
     assert_eq!(key_strip(1 << 1 | 1 << 8 | 1 << 11, 1 << 8, &o, 44).as_str(), "throw  [hold]  chop");
-    assert_eq!(key_strip(1 << 10, 0, &o, 44).as_str(), "", "free key");
+    assert_eq!(key_strip(1 << 10, 0, &o, 44).as_str(), "lo-fi");
     o.perform.delay.value = false;
     assert_eq!(key_strip(1 << 0 | 1 << 11, 0, &o, 44).as_str(), "chop", "delay switched off");
     let all = key_strip(0xFFF, 0xFFF, &Opts::default(), 44);

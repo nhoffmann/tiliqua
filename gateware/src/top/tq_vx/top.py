@@ -34,7 +34,8 @@ DELAY (OUT, MIDI, CC-MAP, MISC are global). Program change loads them: bank sele
         ────     ──────────
         PERFORM  effects on / off (one press): gate comp vocoder
                  delay body (bass + saturation); lists active FX keys
-        PRESET   bank (A B F) patch (1-8), status, write (press twice), init
+        PRESET   bank (A B user, F G factory) patch (1-8), status, write
+                 (press twice), init
         GATE     threshold hold attack release range, chop (ms duty edge),
                  cv-ramp (out2 rise / fall, 0 = jump)
         COMP     threshold ratio attack release makeup
@@ -45,10 +46,11 @@ DELAY (OUT, MIDI, CC-MAP, MISC are global). Program change loads them: bank sele
                  -3 .. +3); 6 voices shared (1 on: 3 notes, 2: 2, 3+: 1)
         VOCODER  level attack release shift rotate freeze, freeze-bands
                  mute-bands (lows mids highs halves odd even ...)
-        MIX      dry vocoder bass bass-follow saturate push
+        MIX      dry vocoder bass bass-follow saturate push lofi
         DELAY    time feedback (to 200%: runaway) level freeze, send
                  (always / throw: only while key C# acts),
-                 in1 (menu/cv/clock/midi) cv-min cv-max ratio
+                 in1 (menu/cv/clock/midi) cv-min cv-max ratio,
+                 slap-time slap-level (short echo before the delay)
         OUT      level, limiter ceiling / release
         MIDI     channel fx-octave bend-range
         CC-MAP   cc1 to1 .. cc8 to8 (CC number, target option)
@@ -61,11 +63,11 @@ page. 1/16 follows MIDI clock (else GATE chop-ms = 1/16):
     .. code-block:: text
 
         C   delay freeze          F#  vocoder freeze
-        C#  delay throw (send)    G   vocoder only (dry off)
+        C#  delay throw (send)    G   whisper (noise carrier)
         D   delay runaway (110%)  G#  chord hold
-        D#  delay time / 2        A   carrier octave down
-        E   add octave above      A#  (free)
-        F   add octave below      B   gate chop 1/16
+        D#  delay time / 2        A   formant up (+3 bands)
+        E   carrier octave up     A#  lo-fi voice
+        F   carrier octave down   B   gate chop 1/16
 
 """
 

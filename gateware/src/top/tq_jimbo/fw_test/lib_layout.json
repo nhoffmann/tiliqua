@@ -34,6 +34,14 @@
     {"index": 30, "section": "env", "name": "release", "default": 6554, "cc": 33, "kind": "int", "min": 0, "max": 32768, "step": 1024},
     {"index": 31, "section": "fx", "name": "chorus", "default": 0, "cc": 41, "kind": "enum", "values": ["off", "I", "II", "I+II"]},
     {"index": 32, "section": "fx", "name": "level", "default": 14746, "cc": 7, "kind": "int", "min": 0, "max": 32768, "step": 2048},
-    {"index": 33, "section": "fx", "name": "drive", "default": 0, "cc": 40, "kind": "int", "min": 0, "max": 32768, "step": 2048}
+    {"index": 33, "section": "fx", "name": "drive", "default": 0, "cc": 40, "kind": "int", "min": 0, "max": 32768, "step": 2048},
+    {"index": 34, "section": "cv_in", "name": "in0", "default": 1, "cc": null, "kind": "enum", "values": ["off", "pitch", "cutoff", "pw", "reso", "env-amt", "lfo-rate", "vibrato", "vcf-lfo", "porta", "level", "drive", "attack", "decay", "sustain", "release", "lfo-delay", "sub", "noise", "kbd-track", "detune"]},
+    {"index": 35, "section": "cv_in", "name": "amt0", "default": 32768, "cc": null, "kind": "int", "min": 0, "max": 32768, "step": 512, "bipolar": true},
+    {"index": 36, "section": "cv_in", "name": "in1", "default": 2, "cc": null, "kind": "enum", "values": ["off", "pitch", "cutoff", "pw", "reso", "env-amt", "lfo-rate", "vibrato", "vcf-lfo", "porta", "level", "drive", "attack", "decay", "sustain", "release", "lfo-delay", "sub", "noise", "kbd-track", "detune"]},
+    {"index": 37, "section": "cv_in", "name": "amt1", "default": 32768, "cc": null, "kind": "int", "min": 0, "max": 32768, "step": 512, "bipolar": true},
+    {"index": 38, "section": "cv_in", "name": "in2", "default": 0, "cc": null, "kind": "enum", "values": ["off", "pitch", "cutoff", "pw", "reso", "env-amt", "lfo-rate", "vibrato", "vcf-lfo", "porta", "level", "drive", "attack", "decay", "sustain", "release", "lfo-delay", "sub", "noise", "kbd-track", "detune"]},
+    {"index": 39, "section": "cv_in", "name": "amt2", "default": 32768, "cc": null, "kind": "int", "min": 0, "max": 32768, "step": 512, "bipolar": true},
+    {"index": 40, "section": "cv_in", "name": "in3", "default": 0, "cc": null, "kind": "enum", "values": ["off", "pitch", "cutoff", "pw", "reso", "env-amt", "lfo-rate", "vibrato", "vcf-lfo", "porta", "level", "drive", "attack", "decay", "sustain", "release", "lfo-delay", "sub", "noise", "kbd-track", "detune"]},
+    {"index": 41, "section": "cv_in", "name": "amt3", "default": 32768, "cc": null, "kind": "int", "min": 0, "max": 32768, "step": 512, "bipolar": true}
   ]
 }

@@ -114,6 +114,7 @@ pub fn long_name(page: Page, name: &str) -> &str {
         (Page::Misc, "theme") => "THEME",
         (Page::Misc, "menu") => "MENU TIMEOUT",
         (Page::Misc, "accel") => "ENCODER ACCEL",
+        (Page::Misc, "chord-norm") => "CHORD NORM",
         (Page::Misc, "save-opts") => "SAVE OPTIONS",
         (Page::Misc, "wipe-opts") => "WIPE OPTIONS",
         (Page::Perf, "p1") => "SLOT 1",
@@ -197,6 +198,7 @@ pub fn value_text(page: Page, opt: &dyn OptionTrait) -> Text {
         // unison spread, outermost voices +-25 cents at 1.0 (variance.rs)
         (Page::Voice, "detune") => { let _ = write!(t, "+-{:.0} ct", x * 25.0); }
         (Page::Voice, "variance") => percent(&mut t, x),
+        (Page::Misc, "chord-norm") => percent(&mut t, x),
         (Page::Voice, "bend") => { let _ = write!(t, "{:.0} st", opt.percent() * 12.0); }
         // bender: 2 octaves at full; mod wheel: 5 octaves at full (main.rs)
         (Page::Voice, "bend-vcf") => { let _ = write!(t, "+-{:.2} oct", x * 2.0); }

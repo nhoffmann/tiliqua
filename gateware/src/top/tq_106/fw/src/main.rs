@@ -36,6 +36,7 @@ use tiliqua_fw::lfo;
 use tiliqua_fw::glide;
 use tiliqua_fw::variance;
 use tiliqua_fw::out;
+use tiliqua_fw::chordnorm::{self, ChordNorm};
 use tiliqua_fw::cv;
 use tiliqua_hal::pmod::EurorackPmod;
 use tiliqua_fw::vcf;
@@ -206,6 +207,15 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
                                          cvk(opts.effect.drive.value, CvTarget::Drive));
         let pre = app.drive_smoother.proc_u16(pre);
         let post = app.out_gain_smoother.proc_u16(post);
+        // Chord normalisation (MISC `chord norm`, default 0 = Juno): gain from the
+        // modelled voice envelopes, on the pre-gain (after its smoother: the model is
+        // smooth already, and a chord must not start loud and then duck)
+        let env_knobs = (opts.adsr.attack.value, opts.adsr.decay.value, opts.adsr.release.value,
+                         opts.adsr.sustain.value, opts.adsr.vca_mode.value == VcaMode::Gate);
+        let norm = app.chord_norm.tick(app.synth.voice_gates(), env_knobs,
+                                       opts.voice.assign.value == AssignMode::Unison,
+                                       opts.misc.chord_norm.value);
+        let pre = chordnorm::scale_pre(pre, norm);
         app.synth.set_drive(pre);
         app.synth.set_out_gain(post);
 
@@ -383,6 +393,8 @@ struct App {
     synth: Synth,
     drive_smoother: OnePoleSmoother,
     out_gain_smoother: OnePoleSmoother,
+    // chord normalisation: voice envelope model (chordnorm.rs)
+    chord_norm: ChordNorm,
     reso_smoother: OnePoleSmoother,
     cutoff_smoother: OnePoleSmoother,
     // last mod wheel (CC1) value, 0..127
@@ -422,6 +434,7 @@ impl App {
             synth,
             drive_smoother,
             out_gain_smoother,
+            chord_norm: ChordNorm::new(TICK_PERIOD_MS as f32 / 1000.0),
             reso_smoother,
             cutoff_smoother,
             mod_wheel: 0,

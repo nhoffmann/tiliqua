@@ -26,21 +26,50 @@ pub trait PatchField {
     fn enum_name(&self, i: usize) -> Option<&'static str>;
     /// Integer range and step (`(0, n - 1, 1)` for enums).
     fn range(&self) -> (u16, u16, u16);
+    /// Raw 0..max stands for -1..1 (raw = value - min; CV IN amounts).
+    fn bipolar(&self) -> bool {
+        false
+    }
 }
 
-impl<P: IntOptionParams<Value = u16>> PatchField for IntOption<P> {
+/// Integer option values a patch field can hold.
+pub trait RawInt: Copy {
+    fn to_i32(self) -> i32;
+    fn from_i32(v: i32) -> Self;
+}
+impl RawInt for u16 {
+    fn to_i32(self) -> i32 { i32::from(self) }
+    fn from_i32(v: i32) -> Self { v as u16 }
+}
+impl RawInt for i16 {
+    fn to_i32(self) -> i32 { i32::from(self) }
+    fn from_i32(v: i32) -> Self { v as i16 }
+}
+
+fn offset<P: IntOptionParams>() -> i32 where P::Value: RawInt {
+    P::MIN.to_i32().min(0)
+}
+
+/// Integers: raw = value for unsigned ranges; a signed range (CV IN amounts,
+/// -16384..16384) is shifted to start at 0 (raw = value - min).
+impl<P: IntOptionParams> PatchField for IntOption<P> where P::Value: RawInt {
     fn raw(&self) -> u16 {
-        self.value
+        (self.value.to_i32() - offset::<P>()) as u16
     }
     fn set_raw(&mut self, v: u16) -> bool {
-        self.value = v.clamp(P::MIN, P::MAX);
+        let v = i32::from(v) + offset::<P>();
+        self.value = P::Value::from_i32(v.clamp(P::MIN.to_i32(), P::MAX.to_i32()));
         true
     }
     fn enum_name(&self, _i: usize) -> Option<&'static str> {
         None
     }
     fn range(&self) -> (u16, u16, u16) {
-        (P::MIN, P::MAX, P::STEP)
+        let o = offset::<P>();
+        ((P::MIN.to_i32() - o) as u16, (P::MAX.to_i32() - o) as u16, P::STEP.to_i32() as u16)
+    }
+    fn bipolar(&self) -> bool {
+        P::MIN.to_i32() < 0
     }
 }
 
@@ -72,6 +101,7 @@ pub fn section(page: &str) -> &'static str {
         "vcf" => "vcf",
         "adsr" => "env",
         "effect" => "fx",
+        "cv_in" => "cv_in",
         _ => "?",
     }
 }
@@ -91,4 +121,6 @@ pub const FIELD_CC: [Option<u8>; crate::preset::N_FIELDS] = [
     Some(35), Some(30), Some(31), Some(32), Some(33),
     // fx: chorus, level, drive
     Some(41), Some(7), Some(40),
+    // cv in: in0, amt0 .. in3, amt3 (routing: no CC)
+    None, None, None, None, None, None, None, None,
 ];

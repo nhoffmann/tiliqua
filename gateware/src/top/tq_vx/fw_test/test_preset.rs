@@ -127,7 +127,7 @@ fn record_covers_every_sound_option() {
     want.sort();
     got.sort();
     assert_eq!(got, want, "sound_layout! must list every option of the sound pages");
-    assert_eq!(got.len(), 60);
+    assert_eq!(got.len(), 63);
     // largest possible record (every value at its widest) still well inside BLOB_MAX
     assert!(record(&o).len() < BLOB_MAX * 2 / 3, "record {} B", record(&o).len());
 }
@@ -262,12 +262,14 @@ const B8: Loc = 15;
 const F1: Loc = 16;
 const F3: Loc = 18;
 const F8: Loc = 23;
+const G1: Loc = 24;
+const G8: Loc = 31;
 
 #[test]
 fn locations() {
     let mut o = Opts::default();
     assert_eq!(selected_slot(&o), A1);
-    assert_eq!(N_LOCATIONS, 24);
+    assert_eq!(N_LOCATIONS, 32);
     for loc in 0..N_LOCATIONS {
         assert!(is_valid(loc));
         set_location(&mut o, loc);
@@ -283,6 +285,8 @@ fn locations() {
     assert_eq!(names[15], "B8");
     assert_eq!(names[16], "F1");
     assert_eq!(names[23], "F8");
+    assert_eq!(names[24], "G1");
+    assert_eq!(names[31], "G8");
     set_location(&mut o, B5);
     assert_eq!((o.preset.bank.value(), o.preset.patch.value()),
                ("B".try_into().unwrap(), "5".try_into().unwrap()));
@@ -299,7 +303,9 @@ fn program_change_locations() {
     assert_eq!(program_location(0, 16), None);
     assert_eq!(program_location(1, 0), Some(F1));
     assert_eq!(program_location(1, 7), Some(F8));
-    assert_eq!(program_location(1, 8), None);
+    assert_eq!(program_location(1, 8), Some(G1));
+    assert_eq!(program_location(1, 15), Some(G8));
+    assert_eq!(program_location(1, 16), None);
     assert_eq!(program_location(2, 0), None);
 }
 

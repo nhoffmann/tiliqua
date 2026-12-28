@@ -128,7 +128,8 @@ fn record_covers_every_patch_option() {
     want.sort();
     got.sort();
     assert_eq!(got, want, "for_patch_fields! must list every option of the patch pages");
-    assert!(record(&o).len() < BLOB_MAX / 2);
+    // 280 B with CV IN (42 options, 2026-12-28): keep a third free for new options
+    assert!(record(&o).len() < BLOB_MAX * 2 / 3);
 }
 
 #[test]
@@ -170,15 +171,34 @@ fn decode_resets_options_missing_from_the_record() {
 #[test]
 fn system_pages_are_not_part_of_a_preset() {
     let mut src = Opts::default();
-    src.cv_in.in0.tick_up();
     src.misc.midi_ch.tick_up();
+    src.perf.p1.tick_up();
+    src.cv.out0.tick_up();
     assert_eq!(record(&src), record(&Opts::default()));
 
     let mut dst = Opts::default();
-    dst.cv_in.in2.tick_up();
-    let cv_before = dst.cv_in.in2.value();
+    dst.perf.p2.tick_up();
+    let perf_before = dst.perf.p2.value();
     decode(&mut dst, &record(&edited(0)));
-    assert_eq!(dst.cv_in.in2.value(), cv_before, "load keeps CV routing");
+    assert_eq!(dst.perf.p2.value(), perf_before, "load keeps the PERF slots");
+}
+
+#[test]
+fn cv_in_routing_is_part_of_a_preset() {
+    let mut src = Opts::default();
+    src.cv_in.in2.value = CvTarget::Release;
+    src.cv_in.amt2.value = -8192;
+    assert_ne!(record(&src), record(&Opts::default()));
+
+    let mut dst = Opts::default();
+    assert!(decode(&mut dst, &record(&src)));
+    assert_eq!(dst.cv_in.in2.value, CvTarget::Release);
+    assert_eq!(dst.cv_in.amt2.value, -8192);
+    // a record without CV IN entries (stored before 2026-12-28) loads the default routing
+    let mut old = Opts::default();
+    old.cv_in.in0.value = CvTarget::Off;
+    assert!(decode(&mut old, &record(&edited(0))));
+    assert_eq!(old.cv_in.in0.value, CvTarget::Pitch);
 }
 
 #[test]

@@ -8,6 +8,13 @@ pub mod preset;
 pub mod factory;
 #[path = "../fw/src/bank.rs"]
 pub mod bank;
+// micromath::F32Ext is only needed on the riscv target (no std float methods)
+#[allow(unused_imports)]
+#[path = "../fw/src/env.rs"]
+pub mod env;
+#[allow(unused_imports)]
+#[path = "../fw/src/chordnorm.rs"]
+pub mod chordnorm;
 
 #[cfg(test)]
 mod test_preset;
@@ -17,6 +24,8 @@ mod test_factory;
 mod test_bank;
 #[cfg(test)]
 mod test_mathlib;
+#[cfg(test)]
+mod test_chordnorm;
 
 /// Factory banks for the tests. The bank is global state (`bank::install`), so
 /// every test that depends on it runs inside `testbank::with` (one at a time).

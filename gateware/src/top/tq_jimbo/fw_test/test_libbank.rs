@@ -57,7 +57,8 @@ fn layout_json() -> String {
             let names: Vec<String> = (0..=max as usize).map(|k| json_str(f.enum_name(k).unwrap())).collect();
             line += &format!("\"kind\": \"enum\", \"values\": [{}]}}", names.join(", "));
         } else {
-            line += &format!("\"kind\": \"int\", \"min\": {min}, \"max\": {max}, \"step\": {step}}}");
+            let bip = if f.bipolar() { ", \"bipolar\": true" } else { "" };
+            line += &format!("\"kind\": \"int\", \"min\": {min}, \"max\": {max}, \"step\": {step}{bip}}}");
         }
         lines.push(line);
     });
@@ -133,12 +134,12 @@ fn synthetic_bank_parses_and_applies() {
     assert_eq!(p.name, "LIB 7");
     let mut o = Opts::default();
     o.dco.noise.value = 12345;                  // not in the patch: back to default
-    o.cv_in.amt2.value = 777;                   // system option: untouched
+    o.misc.chord_norm.value = 777;              // system option: untouched
     libbank::apply(&mut o, &p);
     assert_eq!(o.voice.assign.value(), "unison");
     assert_eq!(o.voice.porta.value, 2100);
     assert_eq!(o.dco.noise.value, 0);
-    assert_eq!(o.cv_in.amt2.value, 777);
+    assert_eq!(o.misc.chord_norm.value, 777);
     assert!(b.patch(100).is_none());
 }
 
@@ -193,12 +194,13 @@ fn bad_banks_are_rejected() {
 fn pull_line_holds_every_field() {
     let mut o = Opts::default();
     o.voice.porta.value = 0x1234;
-    let mut line = heapless::String::<200>::new();
+    let mut line = heapless::String::<{ libbank::PULL_LINE }>::new();
     libbank::pull_line(&o, &mut line);
     let mut parts = line.as_str().split(' ');
     assert_eq!(parts.next(), Some("pull:"));
     assert_eq!(parts.next(), Some(N_FIELDS.to_string().as_str()));
     let vals: Vec<u16> = parts.map(|h| u16::from_str_radix(h, 16).unwrap()).collect();
+    assert_eq!(vals.len(), N_FIELDS, "line not cut off");
     assert_eq!(vals, fields(&o));
     assert_eq!(vals[1], 0x1234);
 }
@@ -207,12 +209,15 @@ fn pull_line_holds_every_field() {
 
 /// `lib_fixture.bin`: the example presets (`tq-jimbo/presets/a11..a14`) packed by
 /// `tools/jimbo_presets.py pack -o .../fw_test/lib_fixture.bin`: the host tool's
-/// bank loads in the firmware with the values the TOML files give.
+/// bank loads in the firmware with the values the TOML files give. Packed with
+/// 34 fields (before CV IN joined the patch, 2026-12-28): an older bank still
+/// loads, the missing fields as defaults.
 #[test]
 fn bank_from_the_host_tool_loads() {
     let bytes = testbank::leak(std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/lib_fixture.bin")).unwrap());
     let b = Bank::parse(bytes).unwrap();
-    assert_eq!((b.count(), b.fields()), (4, N_FIELDS));
+    assert_eq!((b.count(), b.fields()), (4, 34));
+    assert!(N_FIELDS > 34);
     let names: Vec<&str> = (0..4).map(|i| b.patch(i).unwrap().name).collect();
     assert_eq!(names, ["Init", "Brass", "Strings", "Sub Bass"]);
     let load = |i| { let mut o = Opts::default(); libbank::apply(&mut o, &b.patch(i).unwrap()); o };
@@ -223,6 +228,8 @@ fn bank_from_the_host_tool_loads() {
     assert_eq!(bass.dco.sub.value, 26214);                   // 0.8 x 32768
     assert_eq!(bass.vcf.cutoff.value, 8192);                 // 0.25
     assert_eq!(bass.vcf.hpf.value().as_str(), "boost");
+    assert_eq!(bass.cv_in.in0.value, crate::options::CvTarget::Pitch, "missing CV IN fields: defaults");
+    assert_eq!(bass.cv_in.amt1.value, 16384);
     let strings = load(2);
     assert_eq!(strings.effect.chorus.value().as_str(), "I+II");
     assert_eq!(strings.dco.pwm_mode.value().as_str(), "lfo");

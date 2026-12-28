@@ -143,8 +143,8 @@ fn perf_target_mut_edits_the_patch_option() {
 #[test]
 fn perf_page_defaults_and_not_in_presets() {
     let o = Opts::default();
-    assert_eq!(perf::slots(&o), [PerfParam::Cutoff, PerfParam::EnvAmt, PerfParam::EnvDecay,
-                                 PerfParam::EnvRelease, PerfParam::LfoRate, PerfParam::Chorus]);
+    assert_eq!(perf::slots(&o), [PerfParam::Cutoff, PerfParam::Reso, PerfParam::EnvAmt,
+                                 PerfParam::EnvAttack, PerfParam::EnvRelease, PerfParam::Chorus]);
     // slot assignments are system options: not among the patch options
     let perf_keys: Vec<u32> = o.perf.options().iter().map(|x| x.key().value()).collect();
     assert!(crate::preset::patch_options(&o).all(|x| !perf_keys.contains(&x.key().value())));

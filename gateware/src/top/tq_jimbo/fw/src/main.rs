@@ -36,6 +36,7 @@ use tiliqua_fw::lfo;
 use tiliqua_fw::glide;
 use tiliqua_fw::variance;
 use tiliqua_fw::out;
+use tiliqua_fw::chordnorm::{self, ChordNorm};
 use tiliqua_fw::cv;
 use tiliqua_hal::pmod::EurorackPmod;
 use tiliqua_fw::vcf;
@@ -206,6 +207,23 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
                                          cvk(opts.effect.drive.value, CvTarget::Drive));
         let pre = app.drive_smoother.proc_u16(pre);
         let post = app.out_gain_smoother.proc_u16(post);
+        // Chord normalisation (MISC `chord norm`): gain from the modelled voice
+        // envelopes, on the pre-gain (after its smoother: the model is smooth
+        // already, and a chord must not start loud and then duck)
+        // envelope knobs with their CV offsets (also used for the ADSR below);
+        // times quantized to 1/128 of the knob range: CV noise must not redo the
+        // float conversions every tick
+        let env_t = |knob: u16, t: CvTarget| (cvk(knob, t) & !0xFF).min(32768);
+        let env_cv = (env_t(opts.adsr.attack.value, CvTarget::Attack),
+                      env_t(opts.adsr.decay.value, CvTarget::Decay),
+                      env_t(opts.adsr.release.value, CvTarget::Release),
+                      cvk(opts.adsr.sustain.value, CvTarget::Sustain));
+        let env_knobs = (env_cv.0, env_cv.1, env_cv.2, env_cv.3,
+                         opts.adsr.vca_mode.value == VcaMode::Gate);
+        let norm = app.chord_norm.tick(app.synth.voice_gates(), env_knobs,
+                                       opts.voice.assign.value == AssignMode::Unison,
+                                       opts.misc.chord_norm.value);
+        let pre = chordnorm::scale_pre(pre, norm);
         app.synth.set_drive(pre);
         app.synth.set_out_gain(post);
 
@@ -222,7 +240,7 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
         // Env amount (bipolar) and CV in1 are added per sample in gateware.
         {
             let cutoff = vcf::cutoff_knob_to_c(app.cutoff_smoother.proc_u16(opts.vcf.cutoff.value));
-            let kbd = i32::from(opts.vcf.kbd_track.value);
+            let kbd = i32::from(cvk(opts.vcf.kbd_track.value, CvTarget::KbdTrack));
             // resonance pulls the peak up (KR-106)
             let cutoff = cutoff + vcf::res_cutoff_shift(reso_smooth);
             // bender -> VCF (Juno-106 bender VCF sensitivity)
@@ -252,14 +270,14 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
         // ADSR params
         // Juno-106-style envelope: knob = slider / 127 -> KR-106-measured times
         // (float math only when a knob moves)
-        let env_knobs = (opts.adsr.attack.value, opts.adsr.decay.value, opts.adsr.release.value);
+        let env_knobs = (env_cv.0, env_cv.1, env_cv.2);
         if app.last_env_knobs != Some(env_knobs) {
             app.last_env_knobs = Some(env_knobs);
             app.synth.set_attack_rate(env::attack_inc(env::knob_to_time(env_knobs.0, &env::ATTACK_S)));
             app.synth.set_decay_rate(env::eps(env::knob_to_time(env_knobs.1, &env::DECAY_S)));
             app.synth.set_release_rate(env::eps(env::knob_to_time(env_knobs.2, &env::RELEASE_S)));
         }
-        app.synth.set_sustain_level((u32::from(opts.adsr.sustain.value) * 65535 / 32768) as u16);
+        app.synth.set_sustain_level((u32::from(env_cv.3) * 65535 / 32768) as u16);
 
         // Juno DCO mixer + modes (live; cheap register writes every tick)
         app.synth.set_dco(opts.dco.saw.value == Switch::On,
@@ -268,12 +286,14 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
                           opts.adsr.vca_mode.value == VcaMode::Gate,
                           opts.dco.range.value as u8);
         app.synth.set_pw_knob(cvk(opts.dco.pw.value, CvTarget::Pw));
-        app.synth.set_mix_levels(dco::sub_gain(opts.dco.sub.value),
-                                 dco::level_gain(opts.dco.noise.value));
+        app.synth.set_mix_levels(dco::sub_gain(cvk(opts.dco.sub.value, CvTarget::Sub)),
+                                 dco::level_gain(cvk(opts.dco.noise.value, CvTarget::Noise)));
 
         // Key assign + per-voice detune (variance, unison spread): only on change
         let unison = opts.voice.assign.value == AssignMode::Unison;
-        let voice_knobs = (unison, opts.voice.detune.value, opts.voice.variance.value,
+        // detune CV: quantized like the envelope times (per-voice float math on change)
+        let detune = (cvk(opts.voice.detune.value, CvTarget::Detune) & !0xFF).min(32768);
+        let voice_knobs = (unison, detune, opts.voice.variance.value,
                            opts.voice.bend.value as u8);
         if app.last_voice_knobs != Some(voice_knobs) {
             app.last_voice_knobs = Some(voice_knobs);
@@ -291,7 +311,8 @@ fn tick_body(app: &Mutex<RefCell<App>>) {
         }
 
         // LFO (float conversions only when a knob moves)
-        let lfo_knobs = (cvk(opts.lfo.rate.value, CvTarget::LfoRate), opts.lfo.delay.value,
+        let lfo_knobs = (cvk(opts.lfo.rate.value, CvTarget::LfoRate),
+                         cvk(opts.lfo.delay.value, CvTarget::LfoDelay),
                          cvk(opts.dco.lfo.value, CvTarget::Vibrato),
                          cvk(opts.vcf.lfo.value, CvTarget::VcfLfo),
                          opts.voice.wheel.value, app.mod_wheel, opts.lfo.mode.value);
@@ -350,6 +371,8 @@ struct App {
     synth: Synth,
     drive_smoother: OnePoleSmoother,
     out_gain_smoother: OnePoleSmoother,
+    // chord normalisation: voice envelope model (chordnorm.rs)
+    chord_norm: ChordNorm,
     reso_smoother: OnePoleSmoother,
     cutoff_smoother: OnePoleSmoother,
     // last mod wheel (CC1) value, 0..127
@@ -389,6 +412,7 @@ impl App {
             synth,
             drive_smoother,
             out_gain_smoother,
+            chord_norm: ChordNorm::new(TICK_PERIOD_MS as f32 / 1000.0),
             reso_smoother,
             cutoff_smoother,
             mod_wheel: 0,
@@ -779,7 +803,7 @@ fn main() -> ! {
                         preset_ctl.loaded(Some(slot), preset::patch_hash(&opts), false);
                         info!("preset: wrote {}", preset::slot_name(slot));
                         // the sound as raw fields, for `tools/jimbo_presets.py pull`
-                        let mut line = heapless::String::<200>::new();
+                        let mut line = heapless::String::<{ tiliqua_fw::libbank::PULL_LINE }>::new();
                         tiliqua_fw::libbank::pull_line(&opts, &mut line);
                         info!("{}", line.as_str());
                     } else {
